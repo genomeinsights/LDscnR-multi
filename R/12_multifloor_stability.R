@@ -28,11 +28,35 @@
   u[significant == TRUE, .(Chr, from, to, core_snp)]
 }
 
+## Stage-1 object and map cut down to the units clearing floor `fl` (same
+## units, same order, so the same unit_id), for ld_outlier_test(): it rebuilds
+## its unit table from the whole Stage-1 object on every call, which dominated
+## the per-permutation assembly cost. Region spans come from member-marker
+## positions only, so they are unchanged; only the `occupancy` column (markers
+## in span) would differ, and it is not used here. `midx` maps the reduced map
+## back to the full one (for Simes' marker-level p-values).
+.mf_floor_context <- function(s1, fl) {
+  cl <- data.table::as.data.table(s1$stage1$clusters)
+  nl <- if ("n_loci" %in% names(cl)) cl$n_loci else cl$n_snps
+  cl <- cl[nl >= fl]
+  mk <- unlist(cl$members, use.names = FALSE)
+  map <- data.table::as.data.table(s1$map)
+  midx <- sort(match(mk, map$marker))
+  st <- s1$stage1
+  st$clusters <- cl; st$pruned <- cl$core_snp
+  st$map_snp <- data.table::as.data.table(st$map_snp)[marker %chin% mk]
+  list(stage1 = st, map = map[midx], midx = midx)
+}
+
 ## Stage-2 regions at one floor (ld_outlier_test(), the same call as
-## run_stage_B()); none when no unit is significant.
-.mf_regions <- function(p, fl, sig, s1, cfg, statistic) {
+## run_stage_B()); none when no unit is significant. `ctx`: the floor's
+## .mf_floor_context(), or NULL for the whole Stage-1 object.
+.mf_regions <- function(p, fl, sig, s1, cfg, statistic, ctx = NULL) {
   if (!nrow(sig)) return(data.table::data.table(Chr = character(), from = numeric(), to = numeric()))
-  t <- ld_outlier_test(s1$stage1, s1$map, unname(p), statistic = statistic, size_floor = fl,
+  p <- unname(p)
+  st <- s1$stage1; map <- s1$map
+  if (!is.null(ctx)) { st <- ctx$stage1; map <- ctx$map; if (statistic == "simes") p <- p[ctx$midx] }
+  t <- ld_outlier_test(st, map, p, statistic = statistic, size_floor = fl,
                        alpha = cfg$alpha, assembly = cfg$assembly, GTs = s1$genotypes,
                        LD_decay = s1$LD_decay, score_threshold = cfg$score_threshold,
                        distance_threshold = cfg$distance_threshold, gap = cfg$gap)
@@ -146,7 +170,10 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
 #' @param method "fast" (default) assembles Stage-2 regions in a permutation
 #'   only at floors holding a unit significant at >= 2 floors, and skips
 #'   permutations with none; exact, because floors are linked only through
-#'   such units. "full" assembles every floor with a significant unit.
+#'   such units. It also gives ld_outlier_test() a Stage-1 object reduced to
+#'   each floor's units (same regions; avoids rebuilding the genome-wide unit
+#'   table per call). "full" assembles every floor with a significant unit,
+#'   from the whole Stage-1 object.
 #' @return list(floors, floor_rule, floors_with_regions, base_floor, observed, null (length-B count vector), null_mean, p =
 #'   (1 + #null >= observed) / (1 + B), loci (observed loci with the floors
 #'   each hits), regions_by_floor (observed Stage-2 regions at each floor), per_floor (observed and null-mean significant-unit and region
@@ -166,6 +193,9 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
   if (length(floors) < min_floors) stop("floor set ", paste(floors, collapse = ","), " has fewer than min_floors = ", min_floors, " floors.")
   units_base <- stats::setNames(lapply(floors, function(fl) LDscnR:::.ld_outlier_units(s1$stage1, s1$map, fl)),
                                 floors)
+  ## method = "fast" also passes ld_outlier_test() a Stage-1 object cut down to
+  ## each floor's units (.mf_floor_context()), observed data included.
+  ctx <- if (method == "fast") lapply(floors, function(fl) .mf_floor_context(s1, fl)) else vector("list", length(floors))
   ## method = "fast" (permutations only): two regions at different floors are
   ## linked only through a core_snp significant at both floors (see .mf_loci()),
   ## so a permutation with no core_snp significant at >= 2 floors has no
@@ -186,7 +216,7 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
       todo <- vapply(sig, function(x) any(x$core_snp %in% shared), TRUE)
     }
     reg <- lapply(seq_along(floors), function(i)
-      if (todo[i]) .mf_regions(ps[[i]], floors[i], sig[[i]], s1, cfg, statistic) else NULL)
+      if (todo[i]) .mf_regions(ps[[i]], floors[i], sig[[i]], s1, cfg, statistic, ctx[[i]]) else NULL)
     t2 <- proc.time()[["elapsed"]]
     pf <- stats::setNames(lapply(seq_along(floors), function(i)
       list(sig = sig[[i]], regions = if (todo[i]) reg[[i]] else data.table::data.table(Chr = character(), from = numeric(), to = numeric()))), floors)
