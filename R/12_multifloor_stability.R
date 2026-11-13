@@ -25,7 +25,7 @@
 .mf_sig <- function(p, fl, units_base, s1, cfg, statistic) {
   u <- LDscnR:::.ld_outlier_tested_units(s1$stage1, s1$map, unname(p), statistic, fl, cfg$alpha,
                                          units = units_base)
-  u[significant == TRUE, .(Chr, from, to, core_snp)]
+  u[significant == TRUE, .(Chr, from, to, core_snp, n_markers)]
 }
 
 ## Stage-1 object and map cut down to the units clearing floor `fl` (same
@@ -180,7 +180,8 @@ multifloor_floor_set <- function(base_floor = NULL, floors = NULL, min_floor = N
 #'   from the whole Stage-1 object.
 #' @return list(floors, floor_rule, floors_with_regions, base_floor, observed, null (length-B count vector), null_mean, p =
 #'   (1 + #null >= observed) / (1 + B), loci (observed loci with the floors
-#'   each hits), regions_by_floor (observed Stage-2 regions at each floor), per_floor (observed and null-mean significant-unit and region
+#'   each hits), regions_by_floor (observed Stage-2 regions at each floor),
+#'   sig_units_by_floor (observed significant units at each floor, with size), per_floor (observed and null-mean significant-unit and region
 #'   counts per floor), null_detail (per permutation, per floor counts), method,
 #'   profile (seconds over all permutations in BH, Stage-2 assembly and
 #'   cross-floor matching, and the number of floor assemblies run)).
@@ -233,7 +234,9 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
          prof = c(bh = t1 - t0, assembly = t2 - t1, matching = t3 - t2,
                   n_assembly = sum(todo & vapply(sig, nrow, 0L) > 0)),
          regions = if (b == 0L) data.table::rbindlist(lapply(names(pf), function(f)
-           if (nrow(pf[[f]]$regions)) cbind(floor = as.integer(f), pf[[f]]$regions))))
+           if (nrow(pf[[f]]$regions)) cbind(floor = as.integer(f), pf[[f]]$regions))),
+         sig_units = if (b == 0L) data.table::rbindlist(lapply(names(sig), function(f)
+           if (nrow(sig[[f]])) cbind(floor = as.integer(f), sig[[f]]))))
   }
   obs <- one(0L)
   reps <- if (cores > 1L) parallel::mclapply(seq_len(B), one, mc.cores = cores, mc.preschedule = FALSE)
@@ -252,6 +255,6 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
   loci <- obs$loci[, `:=`(statistic = statistic, stable = n_floors >= min_floors)]
   list(floors = floors, floor_rule = floor_rule, floors_with_regions = floors[obs$n_reg > 0], base_floor = as.integer(cfg$size_floor), observed = obs$n_stable, null = null, null_mean = mean(null),
        p = (1 + sum(null >= obs$n_stable)) / (1 + B), B = B, min_floors = min_floors,
-       loci = loci, regions_by_floor = obs$regions, per_floor = per_floor, null_detail = detail,
+       loci = loci, regions_by_floor = obs$regions, sig_units_by_floor = obs$sig_units, per_floor = per_floor, null_detail = detail,
        method = method, profile = rowSums(vapply(reps, `[[`, numeric(4), "prof")))
 }
