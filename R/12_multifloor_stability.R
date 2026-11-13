@@ -70,9 +70,11 @@
 
 #' Floor set for the multi-floor rule
 #'
-#' Precedence: an explicit `floors` vector; else doubling steps from
-#' `min_floor` (default max(1, round(F / 4)), F = the density-rule floor
-#' `base_floor`, normally cfg$size_floor) up to an explicit `max_floor`; else
+#' Precedence: an explicit `floors` vector; else a doubling ladder -- from
+#' `min_floor` when given, otherwise anchored on F (the density-rule floor
+#' `base_floor`, normally cfg$size_floor) as round(F * 2^k), k = -2, -1, 0,
+#' 1, ... (rounded half up, at least 1), so F itself is always in the set
+#' (F = 8: 2, 4, 8, 16, ...; F = 10: 3, 5, 10, 20, ...) -- up to an explicit `max_floor`; else
 #' (the default) up to the highest doubling floor that still has at least
 #' `min_units` eligible Stage-1 units (units with n_loci >= floor). The default
 #' upper floor depends only on Stage-1 unit sizes, never on the phenotype, so
@@ -89,21 +91,27 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
   n_at <- function(f) if (is.null(n_loci)) rep(NA_integer_, length(f)) else vapply(f, function(x) sum(n_loci >= x), 0L)
   out <- function(f, rule) structure(as.integer(f), rule = rule, n_units = n_at(f))
   if (!is.null(floors)) return(out(sort(unique(as.integer(floors))), "explicit floors"))
-  if (is.null(min_floor)) min_floor <- max(1L, as.integer(round(base_floor / 4)))
+  anchored <- is.null(min_floor)
+  if (anchored) min_floor <- max(1L, as.integer(floor(base_floor / 4 + 0.5)))
   min_floor <- as.integer(min_floor)
   if (is.null(n_loci) && (is.null(max_floor) || identical(max_floor, "auto")))
     stop("the default and \"auto\" max_floor rules need n_loci (Stage-1 unit sizes).")
-  ladder <- function(mx) as.integer(min_floor * 2^(0:floor(log2(mx / min_floor))))
+  from_txt <- if (anchored) sprintf("F = %d x 2^k from F/4", as.integer(base_floor)) else sprintf("min_floor %d", min_floor)
+  ladder <- function(mx) {
+    k <- 0:max(0, ceiling(log2(mx / min_floor)) + 1)
+    f <- if (anchored) pmax(1L, as.integer(floor(base_floor * 2^(k - 2) + 0.5))) else as.integer(min_floor * 2^k)
+    unique(f[f <= mx])
+  }
   if (is.null(max_floor)) {
     fl <- ladder(max(n_loci))
     fl <- fl[n_at(fl) >= min_units]
     if (!length(fl)) stop("min_floor = ", min_floor, " already has fewer than min_units = ", min_units, " units.")
-    return(out(fl, sprintf("min_floor %d, doubling while >= %d units (min_units)", min_floor, min_units)))
+    return(out(fl, sprintf("%s, doubling while >= %d units (min_units)", from_txt, min_units)))
   }
   if (identical(max_floor, "auto"))
-    return(out(ladder(max(n_loci)), sprintf("min_floor %d, doubling to the largest unit (auto)", min_floor)))
+    return(out(ladder(max(n_loci)), sprintf("%s, doubling to the largest unit (auto)", from_txt)))
   stopifnot(min_floor >= 1, max_floor >= min_floor)
-  out(ladder(max_floor), sprintf("min_floor %d, explicit max_floor %d", min_floor, as.integer(max_floor)))
+  out(ladder(max_floor), sprintf("%s, explicit max_floor %d", from_txt, as.integer(max_floor)))
 }
 
 #' Calibrated multi-floor stability test
@@ -117,7 +125,8 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
 #'   distance_threshold, gap).
 #' @param floors,min_floor,max_floor The floor set, resolved by
 #'   multifloor_floor_set() around F = cfg$size_floor: an explicit `floors`
-#'   vector, or doubling steps from `min_floor` (default max(1, F/4)) up to
+#'   vector, or doubling steps from `min_floor` (default round(F * 2^k) from
+#'   F/4, so F is in the set) up to
 #'   `max_floor` (default: the highest floor with >= `min_units` Stage-1
 #'   units; see multifloor_floor_set()). The floors, the rule that set them
 #'   and the units per floor are recorded in the result, with
@@ -133,7 +142,7 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
 #' @param cores Forked workers over permutations.
 #' @return list(floors, floor_rule, floors_with_regions, base_floor, observed, null (length-B count vector), null_mean, p =
 #'   (1 + #null >= observed) / (1 + B), loci (observed loci with the floors
-#'   each hits), per_floor (observed and null-mean significant-unit and region
+#'   each hits), regions_by_floor (observed Stage-2 regions at each floor), per_floor (observed and null-mean significant-unit and region
 #'   counts per floor), null_detail (per permutation, per floor counts)).
 multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "simes"),
                                       floors = NULL, min_floor = NULL, max_floor = NULL,
@@ -152,7 +161,9 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
       .mf_one_floor(get_p(b, fl), fl, units_base[[as.character(fl)]], s1, cfg, statistic)), floors)
     loci <- .mf_loci(pf)
     list(n_stable = sum(loci$n_floors >= min_floors), loci = loci,
-         n_sig = vapply(pf, function(x) nrow(x$sig), 0L), n_reg = vapply(pf, function(x) nrow(x$regions), 0L))
+         n_sig = vapply(pf, function(x) nrow(x$sig), 0L), n_reg = vapply(pf, function(x) nrow(x$regions), 0L),
+         regions = if (b == 0L) data.table::rbindlist(lapply(names(pf), function(f)
+           if (nrow(pf[[f]]$regions)) cbind(floor = as.integer(f), pf[[f]]$regions))))
   }
   obs <- one(0L)
   reps <- if (cores > 1L) parallel::mclapply(seq_len(B), one, mc.cores = cores, mc.preschedule = FALSE)
@@ -171,5 +182,5 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
   loci <- obs$loci[, `:=`(statistic = statistic, stable = n_floors >= min_floors)]
   list(floors = floors, floor_rule = floor_rule, floors_with_regions = floors[obs$n_reg > 0], base_floor = as.integer(cfg$size_floor), observed = obs$n_stable, null = null, null_mean = mean(null),
        p = (1 + sum(null >= obs$n_stable)) / (1 + B), B = B, min_floors = min_floors,
-       loci = loci, per_floor = per_floor, null_detail = detail)
+       loci = loci, regions_by_floor = obs$regions, per_floor = per_floor, null_detail = detail)
 }
