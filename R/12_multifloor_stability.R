@@ -1,0 +1,143 @@
+## =============================================================================
+## LDscnR-multi/R/12_multifloor_stability.R
+##
+## CALIBRATED MULTI-FLOOR STABILITY RULE. Given a pre-set floor set (e.g.
+## {F/4, F/2, F, 2F} around the density-rule floor F), a locus is a candidate
+## when it is BH-significant (q < alpha) at >= `min_floors` floors. The rule is
+## calibrated by applying it, unchanged, inside every permutation: the same
+## perm_fun and seeds (permutation b is the same label shuffle at every floor,
+## because .emmax_perm_matrix() seeds each draw with set.seed(b)), BH within
+## each floor, Stage-2 assembly, then the same cross-floor matching and count.
+##
+## MATCHING ACROSS FLOORS reuses run_floor_profile()'s rule (R/11_floor_profile.R):
+## two outlier regions at different floors are the same locus when they
+## overlap physically AND share a significant Stage-1 unit (matched by
+## core_snp, which does not depend on the floor). run_floor_profile() applies
+## this from one reported floor outwards; here it is applied between every
+## pair of floors, and loci are the connected components of that graph, so no
+## floor is privileged. A locus "hits" a floor when it contains a region
+## assembled at that floor.
+## =============================================================================
+
+## Significant units (with core_snp) and Stage-2 regions at one floor for one
+## p-value vector. `units_base` is .ld_outlier_units() for that floor, built
+## once per floor and reused by every replicate. Assembly (the costly part) is
+## only run when at least one unit is significant.
+.mf_one_floor <- function(p, fl, units_base, s1, cfg, statistic) {
+  u <- LDscnR:::.ld_outlier_tested_units(s1$stage1, s1$map, p, statistic, fl, cfg$alpha,
+                                         units = units_base)
+  sig <- u[significant == TRUE, .(Chr, from, to, core_snp)]
+  if (!nrow(sig)) return(list(sig = sig, regions = data.table::data.table(Chr = character(), from = numeric(), to = numeric())))
+  t <- ld_outlier_test(s1$stage1, s1$map, p, statistic = statistic, size_floor = fl,
+                       alpha = cfg$alpha, assembly = cfg$assembly, GTs = s1$genotypes,
+                       LD_decay = s1$LD_decay, score_threshold = cfg$score_threshold,
+                       distance_threshold = cfg$distance_threshold, gap = cfg$gap)
+  stopifnot(sum(t$units$significant) == nrow(sig))
+  list(sig = sig, regions = data.table::as.data.table(t$regions)[, .(Chr, from, to)])
+}
+
+## Loci from per-floor results (named list by floor): connected components of
+## regions linked across floors by overlap + a shared significant core_snp.
+.mf_loci <- function(per_floor) {
+  nodes <- data.table::rbindlist(lapply(names(per_floor), function(f) {
+    r <- per_floor[[f]]$regions
+    if (!nrow(r)) return(NULL)
+    s <- per_floor[[f]]$sig
+    data.table::data.table(floor = as.integer(f), Chr = r$Chr, from = r$from, to = r$to,
+      cores = lapply(seq_len(nrow(r)), function(i)
+        s[Chr == r$Chr[i] & to >= r$from[i] & from <= r$to[i], core_snp]))
+  }))
+  if (is.null(nodes) || !nrow(nodes))
+    return(data.table::data.table(Chr = character(), from = numeric(), to = numeric(),
+                                  floors = character(), n_floors = integer()))
+  parent <- seq_len(nrow(nodes))
+  find <- function(i) { while (parent[i] != i) i <- parent[i]; i }
+  for (i in seq_len(nrow(nodes))) for (j in seq_len(nrow(nodes))) {
+    if (j <= i || nodes$floor[i] == nodes$floor[j] || nodes$Chr[i] != nodes$Chr[j]) next
+    if (nodes$to[i] >= nodes$from[j] && nodes$from[i] <= nodes$to[j] &&
+        length(intersect(nodes$cores[[i]], nodes$cores[[j]]))) {
+      a <- find(i); b <- find(j); if (a != b) parent[b] <- a
+    }
+  }
+  nodes[, locus := vapply(seq_len(.N), find, 0L)]
+  loci <- nodes[, .(Chr = Chr[1], from = min(from), to = max(to),
+                    floors = paste(sort(unique(floor)), collapse = ","),
+                    n_floors = data.table::uniqueN(floor)), by = locus]
+  data.table::setorder(loci, -n_floors, Chr, from)
+  loci[, locus := NULL][]
+}
+
+#' Floor set for the multi-floor rule
+#'
+#' An explicit `floors` vector wins. Otherwise doubling steps from `min_floor`
+#' up to `max_floor` (e.g. 2, 16 -> 2, 4, 8, 16), defaulting to
+#' min_floor = max(1, round(F / 4)) and max_floor = 2F, where F is the
+#' density-rule floor (`base_floor`, normally cfg$size_floor).
+#' @return Sorted unique integer floors.
+multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, max_floor = NULL) {
+  if (!is.null(floors)) return(sort(unique(as.integer(floors))))
+  if (is.null(min_floor)) min_floor <- max(1L, as.integer(round(base_floor / 4)))
+  if (is.null(max_floor)) max_floor <- 2L * as.integer(base_floor)
+  stopifnot(min_floor >= 1, max_floor >= min_floor)
+  as.integer(min_floor * 2^(0:floor(log2(max_floor / min_floor))))
+}
+
+#' Calibrated multi-floor stability test
+#'
+#' Counts loci that are BH-significant at >= `min_floors` of `floors`, and
+#' calibrates that count by applying the identical rule (per-floor BH, Stage-2
+#' assembly, cross-floor matching) to every permutation.
+#'
+#' @param s1 build_stage1() result (stage1, map, genotypes, LD_decay).
+#' @param cfg Resolved config (alpha, assembly, score_threshold,
+#'   distance_threshold, gap).
+#' @param floors,min_floor,max_floor The floor set, resolved by
+#'   multifloor_floor_set() around F = cfg$size_floor: an explicit `floors`
+#'   vector, or doubling steps from `min_floor` to `max_floor` (defaults
+#'   max(1, F/4) and 2F; for F = 8 that is 2, 4, 8, 16). Recorded in the result.
+#' @param statistic "unit" (consensus) or "simes".
+#' @param get_p function(b, floor) returning the p-value vector for replicate b
+#'   at that floor: b = 0 is the observed phenotype, b = 1..B permutation b.
+#'   "unit": one value per unit in .ld_outlier_units() order at that floor;
+#'   "simes": one value per marker, in map order (the same vector at every floor).
+#' @param B Number of permutations.
+#' @param min_floors A locus is stable when it hits at least this many floors.
+#' @param cores Forked workers over permutations.
+#' @return list(floors, base_floor, observed, null (length-B count vector), null_mean, p =
+#'   (1 + #null >= observed) / (1 + B), loci (observed loci with the floors
+#'   each hits), per_floor (observed and null-mean significant-unit and region
+#'   counts per floor), null_detail (per permutation, per floor counts)).
+multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "simes"),
+                                      floors = NULL, min_floor = NULL, max_floor = NULL,
+                                      min_floors = 2L, cores = 1L) {
+  statistic <- match.arg(statistic)
+  floors <- multifloor_floor_set(cfg$size_floor, floors, min_floor, max_floor)
+  if (length(floors) < min_floors) stop("floor set ", paste(floors, collapse = ","), " has fewer than min_floors = ", min_floors, " floors.")
+  units_base <- stats::setNames(lapply(floors, function(fl) LDscnR:::.ld_outlier_units(s1$stage1, s1$map, fl)),
+                                floors)
+  one <- function(b) {
+    pf <- stats::setNames(lapply(floors, function(fl)
+      .mf_one_floor(get_p(b, fl), fl, units_base[[as.character(fl)]], s1, cfg, statistic)), floors)
+    loci <- .mf_loci(pf)
+    list(n_stable = sum(loci$n_floors >= min_floors), loci = loci,
+         n_sig = vapply(pf, function(x) nrow(x$sig), 0L), n_reg = vapply(pf, function(x) nrow(x$regions), 0L))
+  }
+  obs <- one(0L)
+  reps <- if (cores > 1L) parallel::mclapply(seq_len(B), one, mc.cores = cores, mc.preschedule = FALSE)
+          else lapply(seq_len(B), one)
+  bad <- vapply(reps, function(x) !is.list(x), TRUE)
+  if (any(bad)) stop(sum(bad), " permutation(s) failed, e.g.: ", as.character(reps[[which(bad)[1]]]))
+  null <- vapply(reps, `[[`, 0L, "n_stable")
+  detail <- data.table::rbindlist(lapply(seq_len(B), function(b)
+    data.table::data.table(b = b, floor = floors, n_sig = reps[[b]]$n_sig, n_regions = reps[[b]]$n_reg,
+                           n_stable = reps[[b]]$n_stable)))
+  per_floor <- data.table::data.table(statistic = statistic, floor = floors,
+                                      n_units_tested = vapply(units_base, nrow, 0L),
+                                      obs_sig = obs$n_sig, obs_regions = obs$n_reg)
+  per_floor[detail[, .(null_mean_sig = mean(n_sig), null_mean_regions = mean(n_regions)), by = floor],
+            on = "floor", `:=`(null_mean_sig = i.null_mean_sig, null_mean_regions = i.null_mean_regions)]
+  loci <- obs$loci[, `:=`(statistic = statistic, stable = n_floors >= min_floors)]
+  list(floors = floors, base_floor = as.integer(cfg$size_floor), observed = obs$n_stable, null = null, null_mean = mean(null),
+       p = (1 + sum(null >= obs$n_stable)) / (1 + B), B = B, min_floors = min_floors,
+       loci = loci, per_floor = per_floor, null_detail = detail)
+}
