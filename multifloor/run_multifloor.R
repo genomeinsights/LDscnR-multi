@@ -3,7 +3,8 @@
 ##
 ## Driver for multifloor_stability_test() (R/12_multifloor_stability.R) on one
 ## dataset folder, with the floor set from multifloor_floor_set()'s defaults
-## (round(F * 2^k) from F/4, up to the last floor with >= 100 Stage-1 units).
+## (2 x 2^k, up to the last floor with >= 100 Stage-1 units; MF_ANCHOR =
+## "density" uses round(F * 2^k) from F/4 instead).
 ## Times each step: Stage 1, each floor's consensus EMMAX scan + permutations,
 ## the shared Simes marker scan + permutations (simes_floor = lowest floor),
 ## and the multi-floor aggregation over permutations (consensus, Simes).
@@ -21,7 +22,9 @@
 ##                 core_snp (a unit's EMMAX p does not depend on the other units
 ##                 tested). "per_floor": one scan per floor, plus a check that
 ##                 they equal the lowest floor's.
-## Outputs go to output/multifloor (fast) or output/multifloor_full.
+##   MF_ANCHOR     "units" (default) or "density" -- multifloor_floor_set()'s anchor.
+##   MF_TAG        optional suffix for the output folder.
+## Outputs go to output/multifloor (fast) or output/multifloor_full, plus _<MF_TAG>.
 ##
 ## LDscnR: the version LDSCNR_PIN names; put a library holding it first with
 ## LDSCNR_LIB, and check it with LDSCNR_DEV_LOAD_ALL=1 LDSCNR_REPO=<checkout>.
@@ -32,6 +35,8 @@ ds <- normalizePath(args[1]); cores <- as.integer(if (length(args) > 1) args[2] 
 tests <- strsplit(if (length(args) > 2) args[3] else "consensus", ",")[[1]]
 stopifnot(all(tests %in% c("consensus", "simes")), "consensus" %in% tests)
 method <- match.arg(Sys.getenv("MF_METHOD", "fast"), c("fast", "full"))
+anchor <- match.arg(Sys.getenv("MF_ANCHOR", "units"), c("units", "density"))
+tag <- Sys.getenv("MF_TAG")
 unit_scan <- match.arg(Sys.getenv("MF_UNIT_SCAN", "lowest"), c("lowest", "per_floor"))
 if (nzchar(Sys.getenv("LDSCNR_LIB"))) .libPaths(c(Sys.getenv("LDSCNR_LIB"), .libPaths()))
 suppressMessages(library(LDscnR))
@@ -40,7 +45,8 @@ for (f in sort(list.files(file.path(here, "R"), pattern = "\\.R$", full.names = 
 pin <- check_ldscnr()
 
 cfg <- resolve_config(ds); cfg$cores <- cores
-out_dir <- file.path(ds, "output", if (method == "fast") "multifloor" else "multifloor_full"); dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+out_dir <- file.path(ds, "output", paste0(if (method == "fast") "multifloor" else "multifloor_full",
+                                          if (nzchar(tag)) paste0("_", tag))); dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 timing <- list()
 tick <- function(step, expr) {
   t <- system.time(v <- force(expr))[["elapsed"]]
@@ -49,7 +55,8 @@ tick <- function(step, expr) {
 }
 s1 <- tick("stage1", build_stage1(ds, cfg))
 cl <- data.table::as.data.table(s1$stage1$clusters)
-FLOORS <- multifloor_floor_set(cfg$size_floor, n_loci = if ("n_loci" %in% names(cl)) cl$n_loci else cl$n_snps)
+FLOORS <- multifloor_floor_set(cfg$size_floor, n_loci = if ("n_loci" %in% names(cl)) cl$n_loci else cl$n_snps,
+                               anchor = anchor)
 floor_set <- data.table(floor = as.integer(FLOORS), n_units = attr(FLOORS, "n_units"), rule = attr(FLOORS, "rule"))
 FLOORS <- as.integer(FLOORS)
 say("LDscnR %s (pin ok = %s), cores = %d, F = %d, floors %s (%s); units %s\n", pin$version, pin$ok, cores,
@@ -88,11 +95,11 @@ if ("simes" %in% tests) {
 
 res <- list()
 res$unit <- tick(sprintf("aggregate_unit_%s (%d perms x %d floors)", method, cfg$b_unit, length(FLOORS)),
-  multifloor_stability_test(s1, cfg, B = cfg$b_unit, statistic = "unit", cores = cores, method = method,
+  multifloor_stability_test(s1, cfg, B = cfg$b_unit, statistic = "unit", cores = cores, method = method, anchor = anchor,
     get_p = function(b, fl) { i <- idx[[as.character(fl)]]; if (b == 0L) p0[i] else P0[i, b] }))
 if ("simes" %in% tests)
   res$simes <- tick(sprintf("aggregate_simes_%s (%d perms x %d floors)", method, cfg$b_simes, length(FLOORS)),
-    multifloor_stability_test(s1, cfg, B = cfg$b_simes, statistic = "simes", cores = cores, method = method,
+    multifloor_stability_test(s1, cfg, B = cfg$b_simes, statistic = "simes", cores = cores, method = method, anchor = anchor,
       get_p = function(b, fl) if (b == 0L) unname(simes_obs) else simes_perm(b)))
 stopifnot(all(vapply(res, function(r) identical(r$floors, FLOORS), TRUE)))
 

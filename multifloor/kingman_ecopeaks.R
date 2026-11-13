@@ -9,13 +9,18 @@
 ## seed 1) and EcoPeak recall (fraction of EcoPeaks overlapped by any region).
 ## Run after multifloor/run_multifloor.R on the same dataset folder.
 ##
-##   Rscript multifloor/kingman_ecopeaks.R <dataset_dir> <truth.rds>
-## Outputs: <dataset_dir>/output/multifloor/ecopeaks_*.csv
+##   Rscript multifloor/kingman_ecopeaks.R <dataset_dir> <truth.rds> [result_dir] [reference_dir]
+## result_dir: the multifloor output folder (default <dataset_dir>/output/multifloor).
+## reference_dir: a multifloor output folder whose regions_by_floor.csv has
+##   floor F, used for the single-floor reference when F is not in this run's
+##   floor set (default result_dir).
+## Outputs: <result_dir>/ecopeaks_*.csv
 ## =============================================================================
 args <- commandArgs(TRUE); ds <- normalizePath(args[1]); truth <- path.expand(args[2])
 if (nzchar(Sys.getenv("LDSCNR_LIB"))) .libPaths(c(Sys.getenv("LDSCNR_LIB"), .libPaths()))
 suppressMessages({ library(data.table); library(LDscnR) })
-od <- file.path(ds, "output", "multifloor")
+od <- if (length(args) > 2) normalizePath(args[3]) else file.path(ds, "output", "multifloor")
+ref_dir <- if (length(args) > 3) normalizePath(args[4]) else od
 res <- readRDS(file.path(od, "multifloor_result.rds"))$unit
 Fl <- res$base_floor; top <- max(res$floors)
 
@@ -29,7 +34,9 @@ ov <- function(X, Y) if (!nrow(X) || !nrow(Y)) logical(nrow(X)) else
 
 loci <- copy(res$loci)
 loci[, `:=`(span_kb = (to - from) / 1e3, lowest_floor = as.integer(sub(",.*", "", floors)))]
-regF <- res$regions_by_floor[floor == Fl, .(Chr, from, to)]
+regF <- if (Fl %in% res$floors) res$regions_by_floor[floor == Fl, .(Chr, from, to)] else
+  fread(file.path(ref_dir, "regions_by_floor.csv"))[statistic == "unit" & floor == Fl, .(Chr, from, to)]
+stopifnot(nrow(regF) > 0)
 stable <- loci[stable == TRUE, .(Chr, from, to)]
 anyfloor <- loci[, .(Chr, from, to)]
 loci[, `:=`(in_floorF = ov(.SD, regF), on_ecopeak = ov(.SD, EP)), .SDcols = c("Chr", "from", "to")]

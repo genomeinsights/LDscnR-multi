@@ -97,36 +97,40 @@
 
 #' Floor set for the multi-floor rule
 #'
-#' Precedence: an explicit `floors` vector; else a doubling ladder -- from
-#' `min_floor` when given, otherwise anchored on F (the density-rule floor
-#' `base_floor`, normally cfg$size_floor) as round(F * 2^k), k = -2, -1, 0,
-#' 1, ... (rounded half up, at least 1), so F itself is always in the set
-#' (F = 8: 2, 4, 8, 16, ...; F = 10: 3, 5, 10, 20, ...) -- up to an explicit `max_floor`; else
-#' (the default) up to the highest doubling floor that still has at least
-#' `min_units` eligible Stage-1 units (units with n_loci >= floor). The default
-#' upper floor depends only on Stage-1 unit sizes, never on the phenotype, so
-#' it is fixed before any scan and the same in every permutation.
-#' `max_floor = "auto"` doubles up to the largest Stage-1 unit (a floor with no
-#' significant unit adds no region, so this equals "until every region has
-#' disappeared").
+#' Precedence: an explicit `floors` vector; else a doubling ladder up to an
+#' explicit `max_floor`, or (the default) up to the highest floor that still
+#' has at least `min_units` eligible Stage-1 units (units with n_loci >=
+#' floor). The ladder starts from:
+#' - anchor = "units" (default): `min_floor` (default 2, the pipeline's hard
+#'   minimum floor; 1 includes singleton units), min_floor * 2^k. The floor set
+#'   then depends only on Stage-1 unit sizes, not on the density-rule floor F.
+#' - anchor = "density": round(F * 2^k) from F/4 (rounded half up, at least 1),
+#'   so F (`base_floor`, normally cfg$size_floor) is in the set (F = 8: 2, 4, 8,
+#'   16, ...; F = 10: 3, 5, 10, 20, ...); an explicit `min_floor` overrides the start.
+#' Neither depends on the phenotype, so the set is fixed before any scan and
+#' the same in every permutation. `max_floor = "auto"` doubles up to the
+#' largest Stage-1 unit (a floor with no significant unit adds no region, so
+#' this equals "until every region has disappeared").
 #' @param n_loci Stage-1 unit sizes (stage1$clusters$n_loci); needed for the
-#'   default and "auto" rules, and to report units per floor.
+#'   default and "auto" upper floors, and to report units per floor.
 #' @return Sorted unique integer floors, with attributes `rule` (which rule set
 #'   the range) and `n_units` (eligible units at each floor; NA without n_loci).
-multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, max_floor = NULL,
-                                 n_loci = NULL, min_units = 100L) {
+multifloor_floor_set <- function(base_floor = NULL, floors = NULL, min_floor = NULL, max_floor = NULL,
+                                 n_loci = NULL, min_units = 100L, anchor = c("units", "density")) {
+  anchor <- match.arg(anchor)
   n_at <- function(f) if (is.null(n_loci)) rep(NA_integer_, length(f)) else vapply(f, function(x) sum(n_loci >= x), 0L)
   out <- function(f, rule) structure(as.integer(f), rule = rule, n_units = n_at(f))
   if (!is.null(floors)) return(out(sort(unique(as.integer(floors))), "explicit floors"))
-  anchored <- is.null(min_floor)
-  if (anchored) min_floor <- max(1L, as.integer(floor(base_floor / 4 + 0.5)))
+  dens <- anchor == "density" && is.null(min_floor)
+  if (dens && is.null(base_floor)) stop('anchor = "density" needs base_floor (the density-rule floor F).')
+  if (is.null(min_floor)) min_floor <- if (dens) max(1L, as.integer(floor(base_floor / 4 + 0.5))) else 2L
   min_floor <- as.integer(min_floor)
   if (is.null(n_loci) && (is.null(max_floor) || identical(max_floor, "auto")))
     stop("the default and \"auto\" max_floor rules need n_loci (Stage-1 unit sizes).")
-  from_txt <- if (anchored) sprintf("F = %d x 2^k from F/4", as.integer(base_floor)) else sprintf("min_floor %d", min_floor)
+  from_txt <- if (dens) sprintf("F = %d x 2^k from F/4", as.integer(base_floor)) else sprintf("min_floor %d x 2^k", min_floor)
   ladder <- function(mx) {
     k <- 0:max(0, ceiling(log2(mx / min_floor)) + 1)
-    f <- if (anchored) pmax(1L, as.integer(floor(base_floor * 2^(k - 2) + 0.5))) else as.integer(min_floor * 2^k)
+    f <- if (dens) pmax(1L, as.integer(floor(base_floor * 2^(k - 2) + 0.5))) else as.integer(min_floor * 2^k)
     unique(f[f <= mx])
   }
   if (is.null(max_floor)) {
@@ -150,10 +154,10 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
 #' @param s1 build_stage1() result (stage1, map, genotypes, LD_decay).
 #' @param cfg Resolved config (alpha, assembly, score_threshold,
 #'   distance_threshold, gap).
-#' @param floors,min_floor,max_floor The floor set, resolved by
-#'   multifloor_floor_set() around F = cfg$size_floor: an explicit `floors`
-#'   vector, or doubling steps from `min_floor` (default round(F * 2^k) from
-#'   F/4, so F is in the set) up to
+#' @param floors,min_floor,max_floor,anchor The floor set, resolved by
+#'   multifloor_floor_set(): an explicit `floors` vector, or doubling steps
+#'   from `min_floor` (default 2; anchor = "density" starts at F/4 of
+#'   F = cfg$size_floor and keeps F in the set) up to
 #'   `max_floor` (default: the highest floor with >= `min_units` Stage-1
 #'   units; see multifloor_floor_set()). The floors, the rule that set them
 #'   and the units per floor are recorded in the result, with
@@ -182,13 +186,14 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
 #'   cross-floor matching, and the number of floor assemblies run)).
 multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "simes"),
                                       floors = NULL, min_floor = NULL, max_floor = NULL,
-                                      min_units = 100L, min_floors = 2L, cores = 1L,
+                                      min_units = 100L, anchor = c("units", "density"),
+                                      min_floors = 2L, cores = 1L,
                                       method = c("fast", "full")) {
   statistic <- match.arg(statistic); method <- match.arg(method)
   cl <- data.table::as.data.table(s1$stage1$clusters)
   floors <- multifloor_floor_set(cfg$size_floor, floors, min_floor, max_floor,
                                  n_loci = if ("n_loci" %in% names(cl)) cl$n_loci else cl$n_snps,
-                                 min_units = min_units)
+                                 min_units = min_units, anchor = match.arg(anchor))
   floor_rule <- attr(floors, "rule"); floors <- as.integer(floors)
   if (length(floors) < min_floors) stop("floor set ", paste(floors, collapse = ","), " has fewer than min_floors = ", min_floors, " floors.")
   units_base <- stats::setNames(lapply(floors, function(fl) LDscnR:::.ld_outlier_units(s1$stage1, s1$map, fl)),
