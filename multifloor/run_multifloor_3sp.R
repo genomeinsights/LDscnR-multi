@@ -79,7 +79,8 @@ res$simes <- tick(sprintf("aggregate_simes (%d perms x %d floors)", cfg$b_simes,
     get_p = function(b, fl) if (b == 0L) unname(simes_obs) else simes_perm(b)))
 
 summ <- rbindlist(lapply(res, function(r) data.table(
-  floors = paste(r$floors, collapse = ","), base_floor = r$base_floor, min_floors = r$min_floors, B = r$B,
+  floors = paste(r$floors, collapse = ","), floor_rule = r$floor_rule,
+  units_per_floor = paste(r$per_floor$n_units_tested, collapse = ","), base_floor = r$base_floor, min_floors = r$min_floors, B = r$B,
   observed = r$observed, null_mean = round(r$null_mean, 3), null_max = max(r$null),
   n_null_ge_obs = sum(r$null >= r$observed), p = signif(r$p, 4))), idcol = "statistic")
 timing <- rbindlist(timing)

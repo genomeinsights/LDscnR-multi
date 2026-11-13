@@ -24,6 +24,7 @@
 ## once per floor and reused by every replicate. Assembly (the costly part) is
 ## only run when at least one unit is significant.
 .mf_one_floor <- function(p, fl, units_base, s1, cfg, statistic) {
+  p <- unname(p)   # positional by contract (units order or map order); names may come from another floor
   u <- LDscnR:::.ld_outlier_tested_units(s1$stage1, s1$map, p, statistic, fl, cfg$alpha,
                                          units = units_base)
   sig <- u[significant == TRUE, .(Chr, from, to, core_snp)]
@@ -69,17 +70,40 @@
 
 #' Floor set for the multi-floor rule
 #'
-#' An explicit `floors` vector wins. Otherwise doubling steps from `min_floor`
-#' up to `max_floor` (e.g. 2, 16 -> 2, 4, 8, 16), defaulting to
-#' min_floor = max(1, round(F / 4)) and max_floor = 2F, where F is the
-#' density-rule floor (`base_floor`, normally cfg$size_floor).
-#' @return Sorted unique integer floors.
-multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, max_floor = NULL) {
-  if (!is.null(floors)) return(sort(unique(as.integer(floors))))
+#' Precedence: an explicit `floors` vector; else doubling steps from
+#' `min_floor` (default max(1, round(F / 4)), F = the density-rule floor
+#' `base_floor`, normally cfg$size_floor) up to an explicit `max_floor`; else
+#' (the default) up to the highest doubling floor that still has at least
+#' `min_units` eligible Stage-1 units (units with n_loci >= floor). The default
+#' upper floor depends only on Stage-1 unit sizes, never on the phenotype, so
+#' it is fixed before any scan and the same in every permutation.
+#' `max_floor = "auto"` doubles up to the largest Stage-1 unit (a floor with no
+#' significant unit adds no region, so this equals "until every region has
+#' disappeared").
+#' @param n_loci Stage-1 unit sizes (stage1$clusters$n_loci); needed for the
+#'   default and "auto" rules, and to report units per floor.
+#' @return Sorted unique integer floors, with attributes `rule` (which rule set
+#'   the range) and `n_units` (eligible units at each floor; NA without n_loci).
+multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, max_floor = NULL,
+                                 n_loci = NULL, min_units = 100L) {
+  n_at <- function(f) if (is.null(n_loci)) rep(NA_integer_, length(f)) else vapply(f, function(x) sum(n_loci >= x), 0L)
+  out <- function(f, rule) structure(as.integer(f), rule = rule, n_units = n_at(f))
+  if (!is.null(floors)) return(out(sort(unique(as.integer(floors))), "explicit floors"))
   if (is.null(min_floor)) min_floor <- max(1L, as.integer(round(base_floor / 4)))
-  if (is.null(max_floor)) max_floor <- 2L * as.integer(base_floor)
+  min_floor <- as.integer(min_floor)
+  if (is.null(n_loci) && (is.null(max_floor) || identical(max_floor, "auto")))
+    stop("the default and \"auto\" max_floor rules need n_loci (Stage-1 unit sizes).")
+  ladder <- function(mx) as.integer(min_floor * 2^(0:floor(log2(mx / min_floor))))
+  if (is.null(max_floor)) {
+    fl <- ladder(max(n_loci))
+    fl <- fl[n_at(fl) >= min_units]
+    if (!length(fl)) stop("min_floor = ", min_floor, " already has fewer than min_units = ", min_units, " units.")
+    return(out(fl, sprintf("min_floor %d, doubling while >= %d units (min_units)", min_floor, min_units)))
+  }
+  if (identical(max_floor, "auto"))
+    return(out(ladder(max(n_loci)), sprintf("min_floor %d, doubling to the largest unit (auto)", min_floor)))
   stopifnot(min_floor >= 1, max_floor >= min_floor)
-  as.integer(min_floor * 2^(0:floor(log2(max_floor / min_floor))))
+  out(ladder(max_floor), sprintf("min_floor %d, explicit max_floor %d", min_floor, as.integer(max_floor)))
 }
 
 #' Calibrated multi-floor stability test
@@ -93,8 +117,12 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
 #'   distance_threshold, gap).
 #' @param floors,min_floor,max_floor The floor set, resolved by
 #'   multifloor_floor_set() around F = cfg$size_floor: an explicit `floors`
-#'   vector, or doubling steps from `min_floor` to `max_floor` (defaults
-#'   max(1, F/4) and 2F; for F = 8 that is 2, 4, 8, 16). Recorded in the result.
+#'   vector, or doubling steps from `min_floor` (default max(1, F/4)) up to
+#'   `max_floor` (default: the highest floor with >= `min_units` Stage-1
+#'   units; see multifloor_floor_set()). The floors, the rule that set them
+#'   and the units per floor are recorded in the result, with
+#'   `floors_with_regions` (floors where the observed data has a region).
+#' @param min_units Minimum eligible units for the default upper floor.
 #' @param statistic "unit" (consensus) or "simes".
 #' @param get_p function(b, floor) returning the p-value vector for replicate b
 #'   at that floor: b = 0 is the observed phenotype, b = 1..B permutation b.
@@ -103,15 +131,19 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
 #' @param B Number of permutations.
 #' @param min_floors A locus is stable when it hits at least this many floors.
 #' @param cores Forked workers over permutations.
-#' @return list(floors, base_floor, observed, null (length-B count vector), null_mean, p =
+#' @return list(floors, floor_rule, floors_with_regions, base_floor, observed, null (length-B count vector), null_mean, p =
 #'   (1 + #null >= observed) / (1 + B), loci (observed loci with the floors
 #'   each hits), per_floor (observed and null-mean significant-unit and region
 #'   counts per floor), null_detail (per permutation, per floor counts)).
 multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "simes"),
                                       floors = NULL, min_floor = NULL, max_floor = NULL,
-                                      min_floors = 2L, cores = 1L) {
+                                      min_units = 100L, min_floors = 2L, cores = 1L) {
   statistic <- match.arg(statistic)
-  floors <- multifloor_floor_set(cfg$size_floor, floors, min_floor, max_floor)
+  cl <- data.table::as.data.table(s1$stage1$clusters)
+  floors <- multifloor_floor_set(cfg$size_floor, floors, min_floor, max_floor,
+                                 n_loci = if ("n_loci" %in% names(cl)) cl$n_loci else cl$n_snps,
+                                 min_units = min_units)
+  floor_rule <- attr(floors, "rule"); floors <- as.integer(floors)
   if (length(floors) < min_floors) stop("floor set ", paste(floors, collapse = ","), " has fewer than min_floors = ", min_floors, " floors.")
   units_base <- stats::setNames(lapply(floors, function(fl) LDscnR:::.ld_outlier_units(s1$stage1, s1$map, fl)),
                                 floors)
@@ -137,7 +169,7 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
   per_floor[detail[, .(null_mean_sig = mean(n_sig), null_mean_regions = mean(n_regions)), by = floor],
             on = "floor", `:=`(null_mean_sig = i.null_mean_sig, null_mean_regions = i.null_mean_regions)]
   loci <- obs$loci[, `:=`(statistic = statistic, stable = n_floors >= min_floors)]
-  list(floors = floors, base_floor = as.integer(cfg$size_floor), observed = obs$n_stable, null = null, null_mean = mean(null),
+  list(floors = floors, floor_rule = floor_rule, floors_with_regions = floors[obs$n_reg > 0], base_floor = as.integer(cfg$size_floor), observed = obs$n_stable, null = null, null_mean = mean(null),
        p = (1 + sum(null >= obs$n_stable)) / (1 + B), B = B, min_floors = min_floors,
        loci = loci, per_floor = per_floor, null_detail = detail)
 }
