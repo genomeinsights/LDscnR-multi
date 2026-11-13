@@ -14,6 +14,14 @@
 ##   Rscript multifloor/run_multifloor.R <dataset_dir> <cores> [tests]
 ## tests: "consensus" (default) or "consensus,simes". The Simes arm adds a
 ## marker-level permutation scan and a slower per-permutation aggregation.
+## Environment:
+##   MF_METHOD     "fast" (default) or "full" -- multifloor_stability_test()'s method.
+##   MF_UNIT_SCAN  "lowest" (default): one consensus scan + permutations at the
+##                 lowest floor; higher floors take its p-values matched by
+##                 core_snp (a unit's EMMAX p does not depend on the other units
+##                 tested). "per_floor": one scan per floor, plus a check that
+##                 they equal the lowest floor's.
+## Outputs go to output/multifloor (fast) or output/multifloor_full.
 ##
 ## LDscnR: the version LDSCNR_PIN names; put a library holding it first with
 ## LDSCNR_LIB, and check it with LDSCNR_DEV_LOAD_ALL=1 LDSCNR_REPO=<checkout>.
@@ -23,6 +31,8 @@ args <- commandArgs(TRUE)
 ds <- normalizePath(args[1]); cores <- as.integer(if (length(args) > 1) args[2] else 1L)
 tests <- strsplit(if (length(args) > 2) args[3] else "consensus", ",")[[1]]
 stopifnot(all(tests %in% c("consensus", "simes")), "consensus" %in% tests)
+method <- match.arg(Sys.getenv("MF_METHOD", "fast"), c("fast", "full"))
+unit_scan <- match.arg(Sys.getenv("MF_UNIT_SCAN", "lowest"), c("lowest", "per_floor"))
 if (nzchar(Sys.getenv("LDSCNR_LIB"))) .libPaths(c(Sys.getenv("LDSCNR_LIB"), .libPaths()))
 suppressMessages(library(LDscnR))
 here <- normalizePath(file.path(dirname(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))), ".."))
@@ -30,7 +40,7 @@ for (f in sort(list.files(file.path(here, "R"), pattern = "\\.R$", full.names = 
 pin <- check_ldscnr()
 
 cfg <- resolve_config(ds); cfg$cores <- cores
-out_dir <- file.path(ds, "output", "multifloor"); dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+out_dir <- file.path(ds, "output", if (method == "fast") "multifloor" else "multifloor_full"); dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 timing <- list()
 tick <- function(step, expr) {
   t <- system.time(v <- force(expr))[["elapsed"]]
@@ -46,22 +56,25 @@ say("LDscnR %s (pin ok = %s), cores = %d, F = %d, floors %s (%s); units %s\n", p
     cfg$size_floor, paste(FLOORS, collapse = ","), floor_set$rule[1], paste(floor_set$n_units, collapse = ","))
 fwrite(floor_set, file.path(out_dir, "floor_set.csv"))
 
-for (fl in FLOORS)
+scan_floors <- if (unit_scan == "lowest") min(FLOORS) else FLOORS
+for (fl in scan_floors)
   tick(sprintf("unit_emmax_floor%d (scan + %d perms)", fl, cfg$b_unit),
        run_stage_A(ds, utils::modifyList(cfg, list(size_floor = fl, statistics = "unit")),
                    engine_suffix = sprintf("_floor%d", fl), permute = TRUE))
-pu <- lapply(stats::setNames(FLOORS, FLOORS), function(fl) {
-  d <- file.path(ds, "output", "pvalues", sprintf("emmax_unit_floor%d", fl))
-  list(obs = as.numeric(readRDS(file.path(d, "p_obs.rds"))), perm = readRDS(file.path(d, "p_perm.rds")))
-})
 core_of <- function(fl) LDscnR:::.ld_outlier_units(s1$stage1, s1$map, fl)$core_snp
-c0 <- core_of(min(FLOORS))
-consistency <- rbindlist(lapply(FLOORS[-1], function(fl) {
-  i <- match(core_of(fl), c0)
-  data.table(floor = fl, max_abs_diff_obs = max(abs(pu[[as.character(fl)]]$obs - pu[[1]]$obs[i])),
-             max_abs_diff_perm = max(abs(pu[[as.character(fl)]]$perm - pu[[1]]$perm[i, ])))
-}))
-print(consistency); fwrite(consistency, file.path(out_dir, "unit_floor_consistency.csv"))
+d0 <- file.path(ds, "output", "pvalues", sprintf("emmax_unit_floor%d", min(FLOORS)))
+p0 <- as.numeric(readRDS(file.path(d0, "p_obs.rds"))); P0 <- unname(readRDS(file.path(d0, "p_perm.rds")))
+c0 <- core_of(min(FLOORS)); stopifnot(length(c0) == length(p0), nrow(P0) == length(p0))
+idx <- lapply(stats::setNames(FLOORS, FLOORS), function(fl) match(core_of(fl), c0))
+stopifnot(!anyNA(unlist(idx)))
+if (unit_scan == "per_floor") {
+  consistency <- rbindlist(lapply(FLOORS[-1], function(fl) {
+    d <- file.path(ds, "output", "pvalues", sprintf("emmax_unit_floor%d", fl)); i <- idx[[as.character(fl)]]
+    data.table(floor = fl, max_abs_diff_obs = max(abs(as.numeric(readRDS(file.path(d, "p_obs.rds"))) - p0[i])),
+               max_abs_diff_perm = max(abs(readRDS(file.path(d, "p_perm.rds")) - P0[i, ])))
+  }))
+  print(consistency); fwrite(consistency, file.path(out_dir, "unit_floor_consistency.csv"))
+}
 
 if ("simes" %in% tests) {
   tick(sprintf("simes_emmax (scan + %d perms, simes_floor = %d)", cfg$b_simes, min(FLOORS)),
@@ -74,16 +87,16 @@ if ("simes" %in% tests) {
 }
 
 res <- list()
-res$unit <- tick(sprintf("aggregate_unit (%d perms x %d floors)", cfg$b_unit, length(FLOORS)),
-  multifloor_stability_test(s1, cfg, B = cfg$b_unit, statistic = "unit", cores = cores,
-    get_p = function(b, fl) { x <- pu[[as.character(fl)]]; if (b == 0L) x$obs else x$perm[, b] }))
+res$unit <- tick(sprintf("aggregate_unit_%s (%d perms x %d floors)", method, cfg$b_unit, length(FLOORS)),
+  multifloor_stability_test(s1, cfg, B = cfg$b_unit, statistic = "unit", cores = cores, method = method,
+    get_p = function(b, fl) { i <- idx[[as.character(fl)]]; if (b == 0L) p0[i] else P0[i, b] }))
 if ("simes" %in% tests)
-  res$simes <- tick(sprintf("aggregate_simes (%d perms x %d floors)", cfg$b_simes, length(FLOORS)),
-    multifloor_stability_test(s1, cfg, B = cfg$b_simes, statistic = "simes", cores = cores,
+  res$simes <- tick(sprintf("aggregate_simes_%s (%d perms x %d floors)", method, cfg$b_simes, length(FLOORS)),
+    multifloor_stability_test(s1, cfg, B = cfg$b_simes, statistic = "simes", cores = cores, method = method,
       get_p = function(b, fl) if (b == 0L) unname(simes_obs) else simes_perm(b)))
 stopifnot(all(vapply(res, function(r) identical(r$floors, FLOORS), TRUE)))
 
-summ <- rbindlist(lapply(res, function(r) data.table(
+summ <- rbindlist(lapply(res, function(r) data.table(method = r$method,
   floors = paste(r$floors, collapse = ","), floor_rule = r$floor_rule,
   units_per_floor = paste(r$per_floor$n_units_tested, collapse = ","),
   floors_with_regions = paste(r$floors_with_regions, collapse = ","), base_floor = r$base_floor,
@@ -96,6 +109,8 @@ fwrite(rbindlist(lapply(res, `[[`, "regions_by_floor"), idcol = "statistic"), fi
 fwrite(rbindlist(lapply(res, `[[`, "per_floor")), file.path(out_dir, "per_floor.csv"))
 fwrite(rbindlist(lapply(res, `[[`, "null_detail"), idcol = "statistic"), file.path(out_dir, "null_detail.csv"))
 fwrite(timing, file.path(out_dir, sprintf("timing_cores%d.csv", cores)))
+prof <- rbindlist(lapply(res, function(r) as.data.table(as.list(round(r$profile, 1)))), idcol = "statistic")
+fwrite(prof, file.path(out_dir, "aggregation_profile.csv")); print(prof)
 saveRDS(res, file.path(out_dir, "multifloor_result.rds"))
 print(summ); print(rbindlist(lapply(res, `[[`, "per_floor"))); print(timing)
 say("total %.1f s; wrote %s\n", sum(timing$seconds), out_dir)

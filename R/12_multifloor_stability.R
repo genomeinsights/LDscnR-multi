@@ -19,22 +19,25 @@
 ## assembled at that floor.
 ## =============================================================================
 
-## Significant units (with core_snp) and Stage-2 regions at one floor for one
-## p-value vector. `units_base` is .ld_outlier_units() for that floor, built
-## once per floor and reused by every replicate. Assembly (the costly part) is
-## only run when at least one unit is significant.
-.mf_one_floor <- function(p, fl, units_base, s1, cfg, statistic) {
-  p <- unname(p)   # positional by contract (units order or map order); names may come from another floor
-  u <- LDscnR:::.ld_outlier_tested_units(s1$stage1, s1$map, p, statistic, fl, cfg$alpha,
+## Significant units (with core_snp) at one floor for one p-value vector.
+## `units_base` is .ld_outlier_units() for that floor, built once per floor and
+## reused by every replicate.
+.mf_sig <- function(p, fl, units_base, s1, cfg, statistic) {
+  u <- LDscnR:::.ld_outlier_tested_units(s1$stage1, s1$map, unname(p), statistic, fl, cfg$alpha,
                                          units = units_base)
-  sig <- u[significant == TRUE, .(Chr, from, to, core_snp)]
-  if (!nrow(sig)) return(list(sig = sig, regions = data.table::data.table(Chr = character(), from = numeric(), to = numeric())))
-  t <- ld_outlier_test(s1$stage1, s1$map, p, statistic = statistic, size_floor = fl,
+  u[significant == TRUE, .(Chr, from, to, core_snp)]
+}
+
+## Stage-2 regions at one floor (ld_outlier_test(), the same call as
+## run_stage_B()); none when no unit is significant.
+.mf_regions <- function(p, fl, sig, s1, cfg, statistic) {
+  if (!nrow(sig)) return(data.table::data.table(Chr = character(), from = numeric(), to = numeric()))
+  t <- ld_outlier_test(s1$stage1, s1$map, unname(p), statistic = statistic, size_floor = fl,
                        alpha = cfg$alpha, assembly = cfg$assembly, GTs = s1$genotypes,
                        LD_decay = s1$LD_decay, score_threshold = cfg$score_threshold,
                        distance_threshold = cfg$distance_threshold, gap = cfg$gap)
   stopifnot(sum(t$units$significant) == nrow(sig))
-  list(sig = sig, regions = data.table::as.data.table(t$regions)[, .(Chr, from, to)])
+  data.table::as.data.table(t$regions)[, .(Chr, from, to)]
 }
 
 ## Loci from per-floor results (named list by floor): connected components of
@@ -140,14 +143,21 @@ multifloor_floor_set <- function(base_floor, floors = NULL, min_floor = NULL, ma
 #' @param B Number of permutations.
 #' @param min_floors A locus is stable when it hits at least this many floors.
 #' @param cores Forked workers over permutations.
+#' @param method "fast" (default) assembles Stage-2 regions in a permutation
+#'   only at floors holding a unit significant at >= 2 floors, and skips
+#'   permutations with none; exact, because floors are linked only through
+#'   such units. "full" assembles every floor with a significant unit.
 #' @return list(floors, floor_rule, floors_with_regions, base_floor, observed, null (length-B count vector), null_mean, p =
 #'   (1 + #null >= observed) / (1 + B), loci (observed loci with the floors
 #'   each hits), regions_by_floor (observed Stage-2 regions at each floor), per_floor (observed and null-mean significant-unit and region
-#'   counts per floor), null_detail (per permutation, per floor counts)).
+#'   counts per floor), null_detail (per permutation, per floor counts), method,
+#'   profile (seconds over all permutations in BH, Stage-2 assembly and
+#'   cross-floor matching, and the number of floor assemblies run)).
 multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "simes"),
                                       floors = NULL, min_floor = NULL, max_floor = NULL,
-                                      min_units = 100L, min_floors = 2L, cores = 1L) {
-  statistic <- match.arg(statistic)
+                                      min_units = 100L, min_floors = 2L, cores = 1L,
+                                      method = c("fast", "full")) {
+  statistic <- match.arg(statistic); method <- match.arg(method)
   cl <- data.table::as.data.table(s1$stage1$clusters)
   floors <- multifloor_floor_set(cfg$size_floor, floors, min_floor, max_floor,
                                  n_loci = if ("n_loci" %in% names(cl)) cl$n_loci else cl$n_snps,
@@ -156,12 +166,37 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
   if (length(floors) < min_floors) stop("floor set ", paste(floors, collapse = ","), " has fewer than min_floors = ", min_floors, " floors.")
   units_base <- stats::setNames(lapply(floors, function(fl) LDscnR:::.ld_outlier_units(s1$stage1, s1$map, fl)),
                                 floors)
+  ## method = "fast" (permutations only): two regions at different floors are
+  ## linked only through a core_snp significant at both floors (see .mf_loci()),
+  ## so a permutation with no core_snp significant at >= 2 floors has no
+  ## multi-floor locus and needs no Stage-2 assembly; otherwise only floors
+  ## holding such a shared core_snp can contribute a link, and only those are
+  ## assembled. Exact, not an approximation; n_regions is NA for floors not
+  ## assembled. The observed data (b = 0) always takes the full path.
   one <- function(b) {
-    pf <- stats::setNames(lapply(floors, function(fl)
-      .mf_one_floor(get_p(b, fl), fl, units_base[[as.character(fl)]], s1, cfg, statistic)), floors)
+    t0 <- proc.time()[["elapsed"]]
+    ps <- lapply(floors, function(fl) get_p(b, fl))
+    sig <- stats::setNames(lapply(seq_along(floors), function(i)
+      .mf_sig(ps[[i]], floors[i], units_base[[i]], s1, cfg, statistic)), floors)
+    t1 <- proc.time()[["elapsed"]]
+    todo <- rep(TRUE, length(floors))
+    if (method == "fast" && b > 0L) {
+      cnt <- table(unlist(lapply(sig, `[[`, "core_snp"), use.names = FALSE))
+      shared <- names(cnt)[cnt >= 2L]
+      todo <- vapply(sig, function(x) any(x$core_snp %in% shared), TRUE)
+    }
+    reg <- lapply(seq_along(floors), function(i)
+      if (todo[i]) .mf_regions(ps[[i]], floors[i], sig[[i]], s1, cfg, statistic) else NULL)
+    t2 <- proc.time()[["elapsed"]]
+    pf <- stats::setNames(lapply(seq_along(floors), function(i)
+      list(sig = sig[[i]], regions = if (todo[i]) reg[[i]] else data.table::data.table(Chr = character(), from = numeric(), to = numeric()))), floors)
     loci <- .mf_loci(pf)
+    t3 <- proc.time()[["elapsed"]]
     list(n_stable = sum(loci$n_floors >= min_floors), loci = loci,
-         n_sig = vapply(pf, function(x) nrow(x$sig), 0L), n_reg = vapply(pf, function(x) nrow(x$regions), 0L),
+         n_sig = vapply(sig, nrow, 0L),
+         n_reg = vapply(seq_along(floors), function(i) if (todo[i]) nrow(reg[[i]]) else NA_integer_, 0L),
+         prof = c(bh = t1 - t0, assembly = t2 - t1, matching = t3 - t2,
+                  n_assembly = sum(todo & vapply(sig, nrow, 0L) > 0)),
          regions = if (b == 0L) data.table::rbindlist(lapply(names(pf), function(f)
            if (nrow(pf[[f]]$regions)) cbind(floor = as.integer(f), pf[[f]]$regions))))
   }
@@ -177,10 +212,11 @@ multifloor_stability_test <- function(s1, cfg, get_p, B, statistic = c("unit", "
   per_floor <- data.table::data.table(statistic = statistic, floor = floors,
                                       n_units_tested = vapply(units_base, nrow, 0L),
                                       obs_sig = obs$n_sig, obs_regions = obs$n_reg)
-  per_floor[detail[, .(null_mean_sig = mean(n_sig), null_mean_regions = mean(n_regions)), by = floor],
+  per_floor[detail[, .(null_mean_sig = mean(n_sig), null_mean_regions = mean(n_regions)), by = floor],   # NA under "fast"
             on = "floor", `:=`(null_mean_sig = i.null_mean_sig, null_mean_regions = i.null_mean_regions)]
   loci <- obs$loci[, `:=`(statistic = statistic, stable = n_floors >= min_floors)]
   list(floors = floors, floor_rule = floor_rule, floors_with_regions = floors[obs$n_reg > 0], base_floor = as.integer(cfg$size_floor), observed = obs$n_stable, null = null, null_mean = mean(null),
        p = (1 + sum(null >= obs$n_stable)) / (1 + B), B = B, min_floors = min_floors,
-       loci = loci, regions_by_floor = obs$regions, per_floor = per_floor, null_detail = detail)
+       loci = loci, regions_by_floor = obs$regions, per_floor = per_floor, null_detail = detail,
+       method = method, profile = rowSums(vapply(reps, `[[`, numeric(4), "prof")))
 }
