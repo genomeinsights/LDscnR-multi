@@ -54,7 +54,9 @@
 ## @return list(stage1, ld_decay, alignment, floor_profile, stageA, results
 ##   (named by engine), figure, figure_ld_w). With input/phenotypes.rds:
 ##   list(stage1, ld_decay, variables), where `variables` holds one such list
-##   per variable (or the error it raised), with attribute "runtime_s".
+##   per variable, reduced to `alignment` and each engine's `test` and
+##   `drop_one_site` (or the
+##   error it raised), with attribute "runtime_s".
 run_dataset <- function(dataset_dir, engines = NULL, cfg = resolve_config(dataset_dir),
                         annotation = NULL, chrom_lengths = NULL,
                         floor_profile = TRUE, floor_profile_factors = c(0.5, 2),
@@ -102,6 +104,11 @@ run_dataset <- function(dataset_dir, engines = NULL, cfg = resolve_config(datase
                                    plot = plot, force = force),
                     error = function(e) e)
       if (inherits(r, "error")) say("    [ERROR] %s: %s\n", v, conditionMessage(r))
+      ## Keep only what the batch summary reads. The full result (p-value and
+      ## permutation matrices, figures) is on disk, and holding it for every
+      ## variable grew memory by about 3 GB each on the RepAdapt A. halleri set.
+      else r <- list(alignment = r$alignment, results = lapply(r$results, function(x) x[intersect(names(x), c("test", "drop_one_site"))]))
+      gc()
       attr(r, "runtime_s") <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
       r
     })
@@ -175,6 +182,11 @@ run_dataset <- function(dataset_dir, engines = NULL, cfg = resolve_config(datase
   results <- stats::setNames(lapply(all_engines, function(eng)
     run_stage_B(dataset_dir, eng, cfg = cfg, annotation = annotation,
                chrom_lengths = chrom_lengths, force = force)), all_engines)
+
+  ## Are the EMMAX regions supported by more than one population?
+  if (isTRUE(cfg$drop_one_site) && has_pop && has_pheno)
+    for (eng in intersect(all_engines, names(DROP_ONE_ENGINES)))
+      results[[eng]]$drop_one_site <- run_drop_one_site(dataset_dir, eng, cfg = cfg, force = force)
 
   fig <- fig_ld_w <- NULL
   if (isTRUE(plot)) {

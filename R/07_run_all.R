@@ -64,21 +64,25 @@
     return(cbind(data.table::data.table(
       dataset = basename(dataset_dir), engine = NA_character_, n_markers = NA_integer_,
       n_units_tested = NA_integer_, n_significant = NA_integer_, n_regions = NA_integer_,
-      runtime_s = runtime_s, status = status, error = err_msg), align_hl))
+      n_regions_drop_one = NA_integer_, runtime_s = runtime_s, status = status, error = err_msg), align_hl))
   }
   n_markers <- nrow(res$stage1$map)
   if (!length(res$results)) {
     return(cbind(data.table::data.table(
       dataset = basename(dataset_dir), engine = NA_character_, n_markers = n_markers,
       n_units_tested = NA_integer_, n_significant = NA_integer_, n_regions = NA_integer_,
-      runtime_s = runtime_s, status = "no_engine", error = NA_character_), align_hl))
+      n_regions_drop_one = NA_integer_, runtime_s = runtime_s, status = "no_engine", error = NA_character_), align_hl))
   }
   data.table::rbindlist(lapply(names(res$results), function(eng) {
     r <- res$results[[eng]]
     cbind(data.table::data.table(
       dataset = basename(dataset_dir), engine = eng, n_markers = n_markers,
       n_units_tested = nrow(r$test$units), n_significant = sum(r$test$units$significant),
-      n_regions = nrow(r$test$regions), runtime_s = runtime_s, status = "ok", error = NA_character_),
+      n_regions = nrow(r$test$regions),
+      ## NA where the drop-one-site check did not run (external engines, no
+      ## input/population.rds, fewer than three populations).
+      n_regions_drop_one = if (is.null(r$drop_one_site)) NA_integer_ else sum(r$drop_one_site$regions$kept),
+      runtime_s = runtime_s, status = "ok", error = NA_character_),
       align_hl)
   }))
 }

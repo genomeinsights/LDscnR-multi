@@ -53,10 +53,10 @@
 
 ## Negative eigenvalues set to 0; returned untouched if there are none beyond
 ## numerical noise.
-.psd_grm <- function(K, tol = 1e-8) {
+.psd_grm <- function(K, tol = 1e-8, quiet = FALSE) {
   ev <- eigen(K, symmetric = TRUE)
   if (min(ev$values) >= -tol * max(ev$values)) return(K)
-  say("    [association scan] GRM: %d negative eigenvalue(s) (min %.3g) set to 0\n",
+  if (!quiet) say("    [association scan] GRM: %d negative eigenvalue(s) (min %.3g) set to 0\n",
       sum(ev$values < 0), min(ev$values))
   out <- ev$vectors %*% (pmax(ev$values, 0) * t(ev$vectors))
   dimnames(out) <- dimnames(K)

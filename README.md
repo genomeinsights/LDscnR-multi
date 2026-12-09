@@ -465,6 +465,34 @@ panels whenever `output/floor_profile/canonical_regions_<statistic>.csv`
 exists, for example `"R5 (3/3)"` instead of `"R5"`. External methods, such as
 LFMM, have no floor profile and keep plain labels.
 
+## Drop-one-site check
+
+One population with an extreme phenotype can create outliers by itself: every
+locus that differs strongly in that population then correlates with the
+phenotype, and neither the GRM nor latent factors can separate the two.
+`run_drop_one_site()` removes each population in `input/population.rds` in
+turn, repeats the EMMAX scan on the rest, and keeps a region only if at least
+one of its significant units is confirmed in every repeat. Confirmed means
+that it passes the BH correction among the units that were significant in the
+full data, a test of those units rather than a new genome-wide search. It runs for
+both EMMAX tests by default, when there are at least three populations.
+
+It writes three files to `output/drop_one_site/<engine>/`: `regions.csv` and
+`units.csv`, with `kept`, `n_drops_lost`, `lost_without` (the populations
+whose removal loses it) and `kept_genomewide` (the stricter rule that it must
+also be significant genome-wide in every repeat), and `drops.csv`, with one row per dropped population.
+
+**A region that fails is not shown to be false.** Dropping a population also
+loses power, most of all the one that gives the phenotype its range. It fails
+because the data support it from one population only. A region that passes is
+not replicated either: the repeats share most individuals with the full data.
+
+LD units, and the GRM restricted to the remaining individuals, come from the
+full data. External methods such as LFMM are not checked, because their
+p-values are computed elsewhere. Set `drop_one_site <- FALSE` in `config.R` to
+skip it, or `drop_one_gc <- TRUE` to apply unit-based genomic control to the
+unit p-values first.
+
 ## Simes permutations at full-genome scale
 
 The Simes test computes a p-value for every marker, but a marker only
@@ -533,6 +561,7 @@ set is recorded with `status = "error"` and the others still run (see
 | `dataset` | `basename(dataset_dir)`. |
 | `engine` | The outlier method (`emmax_unit`, `emmax_simes` or an external method). `NA` if the data set had no method or failed before reaching one. |
 | `n_markers` | The number of markers in the data set's `map`. |
+| `n_regions_drop_one` | Regions confirmed whichever population is dropped (see [Drop-one-site check](#drop-one-site-check)); `NA` for external methods or without `input/population.rds`. |
 | `n_units_tested`, `n_significant`, `n_regions` | Units tested, significant units and outlier regions for this method at the reported floor. |
 | `runtime_s` | Wall-clock seconds for the whole `run_dataset()` call. It is the same on every row of a data set. |
 | `status` | `"ok"`, `"no_engine"` (the data set ran but had no p-values to test) or `"error"`. |

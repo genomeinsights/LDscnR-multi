@@ -66,6 +66,10 @@ DEFAULTS <- list(
   gap                   = 3e5,
   n_rotations           = 10000L,
   rotation_scheme        = "within",
+  ## Drop-one-site check (R/14_drop_one_site.R): needs input/population.rds.
+  ## drop_one_gc: unit-based genomic control on the unit p-values first.
+  drop_one_site         = TRUE,
+  drop_one_gc           = FALSE,
   ## misc
   seed                  = 1L,
   cores                 = 1L
