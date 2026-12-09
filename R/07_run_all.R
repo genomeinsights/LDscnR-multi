@@ -5,7 +5,9 @@
 ## isolate one dataset's failure from the rest (a bad panel should not abort a
 ## run of hundreds), and roll up TWO summary tables -- the actual deliverable
 ## for screening many datasets:
-##   summary.csv             one row per (dataset, engine): what was tested,
+##   summary.csv             one row per (dataset, engine), or per (dataset,
+##                           variable, engine) when a dataset has
+##                           input/phenotypes.rds: what was tested,
 ##                           how much was significant, how long it took, plus
 ##                           the two headline structure-alignment numbers
 ##                           (repeated per engine row, so a screen of many
@@ -110,6 +112,24 @@ run_all <- function(dataset_dirs, summary_path = "summary.csv",
       return(list(summary = .summarise_one(dd, NULL, dt, "error", conditionMessage(res)),
                  alignment = NULL))
     }
+    if (!is.null(res$variables)) {
+      ## input/phenotypes.rds: one block of rows per variable. runtime_s is
+      ## the variable's own time; the shared Stage 1 is not included.
+      per_var <- lapply(names(res$variables), function(v) {
+        r <- res$variables[[v]]
+        rt <- attr(r, "runtime_s")
+        ok <- !inherits(r, "error")
+        if (ok) r$stage1 <- res$stage1
+        sm <- .summarise_one(dd, if (ok) r else NULL, rt, if (ok) "ok" else "error",
+                             if (ok) NA_character_ else conditionMessage(r))
+        al <- if (ok) .alignment_detail_row(dd, r$alignment) else NULL
+        sm <- cbind(sm[, 1], variable = v, sm[, -1])
+        if (!is.null(al)) al <- cbind(al[, 1], variable = v, al[, -1])
+        list(summary = sm, alignment = al)
+      })
+      return(list(summary = data.table::rbindlist(lapply(per_var, `[[`, "summary"), fill = TRUE),
+                  alignment = data.table::rbindlist(lapply(per_var, `[[`, "alignment"), fill = TRUE)))
+    }
     list(summary = .summarise_one(dd, res, dt, "ok", NA_character_),
         alignment = .alignment_detail_row(dd, res$alignment))
   }
@@ -118,6 +138,10 @@ run_all <- function(dataset_dirs, summary_path = "summary.csv",
 
   summary <- data.table::rbindlist(lapply(rows, `[[`, "summary"), fill = TRUE)
   alignment_summary <- data.table::rbindlist(lapply(rows, `[[`, "alignment"), fill = TRUE)
+  ## `variable` (NA for a single-phenotype dataset) only when some dataset
+  ## used input/phenotypes.rds, so single-variable batches keep their schema.
+  for (tab in list(summary, alignment_summary))
+    if ("variable" %in% names(tab)) data.table::setcolorder(tab, c("dataset", "variable"))
 
   if (!is.null(summary_path)) {
     data.table::fwrite(summary, summary_path)

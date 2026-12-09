@@ -374,7 +374,7 @@ run_stage_B <- function(dataset_dir, engine, p_obs = NULL, p_perm = NULL, p_perm
                  p_perm_digest = if (!is.null(p_perm_for_digest)) digest::digest(p_perm_for_digest, algo = "sha256") else NA_character_,
                  annotation_digest = if (!is.null(annotation)) digest::digest(annotation, algo = "sha256") else NA_character_,
                  chrom_lengths_digest = if (!is.null(chrom_lengths)) digest::digest(chrom_lengths, algo = "sha256") else NA_character_)
-  inputs <- c(src_paths, receipt_path(file.path(dataset_dir, "cache")))
+  inputs <- c(src_paths, receipt_path(ds_path(dataset_dir, "cache")))
 
   if (!force && !stage_stale(out_dir, inputs, params, label = paste0("stageB_", engine))) {
     return(list(test = readRDS(file.path(out_dir, "outlier_test.rds")),

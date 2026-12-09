@@ -128,7 +128,7 @@
 run_floor_profile <- function(dataset_dir, cfg = resolve_config(dataset_dir), factors = c(0.5, 2),
                               annotation = NULL, chrom_lengths = NULL,
                               canonical_unsuffixed = FALSE, force = FALSE) {
-  if (!file.exists(file.path(dataset_dir, "input", "phenotype.rds")))
+  if (!file.exists(ds_path(dataset_dir, "input", "phenotype.rds")))
     stop("run_floor_profile() needs input/phenotype.rds (the association scan must be able to run).")
 
   ## force NOT forwarded here -- same reason run_stage_A()/run_stage_B()/

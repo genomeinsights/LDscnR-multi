@@ -110,13 +110,13 @@ run_stage_A <- function(dataset_dir, cfg = resolve_config(dataset_dir), force = 
   ## association p-values computed against the OLD stage1/GRM. Found by an
   ## external audit; run_stage_B() already had this dependency, this stage
   ## didn't.
-  stage_inputs <- c(file.path(dataset_dir, "input", "genotypes.rds"),
-                    file.path(dataset_dir, "input", "map.rds"),
-                    file.path(dataset_dir, "input", "phenotype.rds"),
-                    receipt_path(file.path(dataset_dir, "cache")))
-  perm_fun_file <- file.path(dataset_dir, "input", "perm_fun.R")
+  stage_inputs <- c(ds_path(dataset_dir, "input", "genotypes.rds"),
+                    ds_path(dataset_dir, "input", "map.rds"),
+                    ds_path(dataset_dir, "input", "phenotype.rds"),
+                    receipt_path(ds_path(dataset_dir, "cache")))
+  perm_fun_file <- ds_path(dataset_dir, "input", "perm_fun.R")
   if (file.exists(perm_fun_file)) stage_inputs <- c(stage_inputs, perm_fun_file)
-  covariate_file <- file.path(dataset_dir, "input", "covariate.rds")
+  covariate_file <- ds_path(dataset_dir, "input", "covariate.rds")
   if (file.exists(covariate_file)) stage_inputs <- c(stage_inputs, covariate_file)
 
   ## Memoised marker-level scan: built the first time either arm needs it,

@@ -133,6 +133,9 @@ Rscript run_batch.R examples/3sp_chr1_chr4 examples/9sp_chr19_chr20
 Rscript run_batch.R examples/                 # every subfolder with an input/
 ```
 
+When a data set has `input/phenotypes.rds`, both tables get a `variable`
+column with one block of rows per variable.
+
 `run_batch.R` writes `summary.csv` and `alignment_summary.csv` to the
 repository root, whereas an interactive `run_all()` writes them to the
 working directory.
@@ -182,6 +185,13 @@ manuscript modules' bundles. Only maintainers need it (see its header).
     phenotype.rds        needed for the association scan. Named numeric vector
                          (names = row names of genotypes), or a one-column
                          data.frame with those row names.
+    phenotypes.rds       optional, instead of phenotype.rds: several phenotypes
+                         or environmental variables. data.frame or numeric
+                         matrix, row names = individual IDs, one column per
+                         variable. Stage 1 and the LD-decay report run once;
+                         everything after them runs once per column, in
+                         variables/<column>/ (see below). When present,
+                         phenotype.rds is ignored.
     perm_fun.R           required for the association scan. Defines
                          perm_fun(b, y), which returns one permuted phenotype
                          for permutation b. There is no default (see below).
@@ -209,6 +219,10 @@ manuscript modules' bundles. Only maintainers need it (see its header).
                          external_pvalues/lfmm.rds is method "lfmm".
   cache/                 written by the workflow and regenerable (see below).
   output/                written by the workflow and regenerable (see below).
+  variables/<column>/    only with input/phenotypes.rds: written by the
+                         workflow. Holds input/phenotype.rds (that column) and
+                         its own output/; every other input and cache/ are the
+                         dataset's own.
 ```
 
 **The permutation function.** There is no default permutation, because what

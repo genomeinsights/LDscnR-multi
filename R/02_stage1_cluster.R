@@ -35,14 +35,14 @@
 ## @return list(gds_path, LD_decay, stage1, map, genotypes, GRM) -- `gds_path`
 ##   is a closed file path (reopen with SNPRelate::snpgdsOpen() if needed).
 build_stage1 <- function(dataset_dir, cfg = resolve_config(dataset_dir), force = FALSE) {
-  cache_dir <- file.path(dataset_dir, "cache")
+  cache_dir <- ds_path(dataset_dir, "cache")
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
   gds_path   <- file.path(cache_dir, "genotypes.gds")
   stage1_rds <- file.path(cache_dir, "stage1.rds")
 
   d <- read_dataset(dataset_dir, need_phenotype = FALSE)
-  inputs <- c(file.path(dataset_dir, "input", "genotypes.rds"),
-              file.path(dataset_dir, "input", "map.rds"))
+  inputs <- c(ds_path(dataset_dir, "input", "genotypes.rds"),
+              ds_path(dataset_dir, "input", "map.rds"))
   params <- list(cr_rho = cfg$cr_rho, decay_args = cfg$decay_args,
                 grm_method = cfg$grm_method, seed = cfg$seed)
 

@@ -216,7 +216,7 @@ say <- function(...) { cat(sprintf(...)); flush(stdout()) }
 ## `cfg[[name]]` after this merge -- see R/01_dataset_io.R).
 resolve_config <- function(dataset_dir) {
   cfg <- DEFAULTS
-  cfg_file <- file.path(dataset_dir, "input", "config.R")
+  cfg_file <- ds_path(dataset_dir, "input", "config.R")
   if (file.exists(cfg_file)) {
     ## parent = baseenv(), NOT emptyenv(): a config.R sourced into an
     ## environment with no path at all to base R cannot resolve `<-` itself
@@ -249,7 +249,7 @@ resolve_config <- function(dataset_dir) {
   ## `size_floor` wasn't set explicitly (DEFAULTS or a dataset's own
   ## config.R); reads map.rds rather than loading the full genotype matrix.
   if (is.null(cfg$size_floor)) {
-    map_f <- file.path(dataset_dir, "input", "map.rds")
+    map_f <- ds_path(dataset_dir, "input", "map.rds")
     dens <- if (file.exists(map_f)) {
       m <- data.table::as.data.table(readRDS(map_f))
       span_mb <- m[, .(mb = (max(Pos) - min(Pos)) / 1e6), by = Chr][, sum(mb)]

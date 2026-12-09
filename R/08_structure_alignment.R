@@ -129,10 +129,10 @@
 ## @return list(observed, null_draws, null_summary, out_dir).
 check_structure_alignment <- function(dataset_dir, cfg = resolve_config(dataset_dir),
                                       n_draws = 1000L, n_axes = 5L, force = FALSE) {
-  pop_f <- file.path(dataset_dir, "input", "population.rds")
+  pop_f <- ds_path(dataset_dir, "input", "population.rds")
   if (!file.exists(pop_f))
     stop("check_structure_alignment() needs ", pop_f, " (named vector, individual -> population ID).")
-  grp_f <- file.path(dataset_dir, "input", "structure_group.rds")
+  grp_f <- ds_path(dataset_dir, "input", "structure_group.rds")
 
   s1 <- build_stage1(dataset_dir, cfg)
   d  <- read_dataset(dataset_dir, need_phenotype = TRUE)
@@ -146,8 +146,9 @@ check_structure_alignment <- function(dataset_dir, cfg = resolve_config(dataset_
                      paste(names(bad)[bad], collapse = ", "))
 
   out_dir <- file.path(dataset_dir, "output", "alignment")
-  inputs <- c(file.path(dataset_dir, "input", c("genotypes.rds", "map.rds", "phenotype.rds", "population.rds")),
-             if (file.exists(grp_f)) grp_f, receipt_path(file.path(dataset_dir, "cache")))
+  inputs <- c(vapply(c("genotypes.rds", "map.rds", "phenotype.rds", "population.rds"),
+                    function(f) ds_path(dataset_dir, "input", f), ""),
+             if (file.exists(grp_f)) grp_f, receipt_path(ds_path(dataset_dir, "cache")))
   params <- list(n_draws = n_draws, n_axes = n_axes, seed = cfg$seed)
 
   if (!force && !stage_stale(out_dir, inputs, params, label = "alignment")) {

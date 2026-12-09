@@ -48,7 +48,7 @@
 ##   integer floors actually run), figure).
 run_floor_sweep <- function(dataset_dir, factors = c(0.5, 1, 2), cfg = resolve_config(dataset_dir),
                             annotation = NULL, chrom_lengths = NULL, plot = TRUE, force = FALSE) {
-  if (!file.exists(file.path(dataset_dir, "input", "phenotype.rds")))
+  if (!file.exists(ds_path(dataset_dir, "input", "phenotype.rds")))
     stop("run_floor_sweep() needs input/phenotype.rds (the association scan must be able to run).")
 
   base_floor <- cfg$size_floor

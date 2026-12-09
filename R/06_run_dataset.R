@@ -16,6 +16,12 @@
 ## Every step checks its own receipt first (see R/00_config.R), so calling
 ## this again on an unchanged dataset is a no-op walk over receipts.
 ##
+## SEVERAL VARIABLES: when input/phenotypes.rds is present (one column per
+## phenotype or environmental variable), Stage 1 and the LD-decay report run
+## once and everything after them runs once per column, in
+## variables/<variable>/ (output there, inputs and cache/ from the dataset
+## itself; see variable_views(), R/01_dataset_io.R).
+##
 ## THE REPORTED FLOOR is `cfg$size_floor` -- the marker-density rule
 ## (resolve_config(), R/00_config.R) unless set explicitly. The floor profile
 ## (R/11_floor_profile.R) no longer chooses or overrides it: it runs the
@@ -40,7 +46,9 @@
 ##   ld_w_095 on the y-axis instead) via ldm_manhattan().
 ## @param force Rebuild every stage even if its receipt is current.
 ## @return list(stage1, ld_decay, alignment, floor_profile, stageA, results
-##   (named by engine), figure, figure_ld_w).
+##   (named by engine), figure, figure_ld_w). With input/phenotypes.rds:
+##   list(stage1, ld_decay, variables), where `variables` holds one such list
+##   per variable (or the error it raised), with attribute "runtime_s".
 run_dataset <- function(dataset_dir, engines = NULL, cfg = resolve_config(dataset_dir),
                         annotation = NULL, chrom_lengths = NULL,
                         floor_profile = TRUE, floor_profile_factors = c(0.5, 2),
@@ -66,9 +74,51 @@ run_dataset <- function(dataset_dir, engines = NULL, cfg = resolve_config(datase
   ## since nothing has changed since the line above just wrote it.
   ld_decay <- report_ld_decay(dataset_dir, cfg, force = FALSE)
 
+  ## ---- Several phenotypes / environmental variables ----------------------
+  ## With input/phenotypes.rds, everything below runs once per column, in the
+  ## view folder variables/<variable>/ (see variable_views(), R/01_dataset_io.R),
+  ## reusing the Stage 1 and LD decay just built. One variable's failure is
+  ## recorded and does not stop the others.
+  phenotypes <- read_phenotypes(dataset_dir)
+  if (!is.null(phenotypes)) {
+    if (file.exists(file.path(dataset_dir, "input", "phenotype.rds")))
+      warning(basename(dataset_dir), ": input/phenotypes.rds is present, so input/phenotype.rds is ignored.")
+    views <- variable_views(dataset_dir, phenotypes)
+    say("    [variables] %d: %s\n", length(views), paste(names(views), collapse = ", "))
+    variables <- lapply(names(views), function(v) {
+      say("\n  --- %s / %s ---\n", basename(dataset_dir), v)
+      t0 <- Sys.time()
+      r <- tryCatch(.run_phenotype(views[[v]], s1, ld_decay, engines = engines, cfg = cfg,
+                                   annotation = annotation, chrom_lengths = chrom_lengths,
+                                   floor_profile = floor_profile,
+                                   floor_profile_factors = floor_profile_factors,
+                                   plot = plot, force = force),
+                    error = function(e) e)
+      if (inherits(r, "error")) say("    [ERROR] %s: %s\n", v, conditionMessage(r))
+      attr(r, "runtime_s") <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
+      r
+    })
+    names(variables) <- names(views)
+    return(list(stage1 = s1, ld_decay = ld_decay, variables = variables))
+  }
+
+  .run_phenotype(dataset_dir, s1, ld_decay, engines = engines, cfg = cfg,
+                 annotation = annotation, chrom_lengths = chrom_lengths,
+                 floor_profile = floor_profile, floor_profile_factors = floor_profile_factors,
+                 plot = plot, force = force)
+}
+
+## Everything after Stage 1 and the LD-decay report, for one phenotype: the
+## structure-alignment check, floor profile, association scan, unit testing
+## and figures. `dataset_dir` is the dataset itself or one of its variable
+## views.
+.run_phenotype <- function(dataset_dir, s1, ld_decay, engines = NULL, cfg,
+                           annotation = NULL, chrom_lengths = NULL,
+                           floor_profile = TRUE, floor_profile_factors = c(0.5, 2),
+                           plot = TRUE, force = FALSE) {
   alignment <- NULL
-  has_pop <- file.exists(file.path(dataset_dir, "input", "population.rds"))
-  has_pheno <- file.exists(file.path(dataset_dir, "input", "phenotype.rds"))
+  has_pop <- file.exists(ds_path(dataset_dir, "input", "population.rds"))
+  has_pheno <- file.exists(ds_path(dataset_dir, "input", "phenotype.rds"))
   if (has_pop && has_pheno) {
     alignment <- check_structure_alignment(dataset_dir, cfg, force = force)
   } else if (has_pop) {

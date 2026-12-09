@@ -74,6 +74,79 @@
 ##                                       basename (sans .rds) becomes the engine
 ## =============================================================================
 
+## ---- Paths, and per-variable views (input/phenotypes.rds) -------------------
+## A dataset with input/phenotypes.rds (several phenotypes or environmental
+## variables, one column each) is analysed once per column. Each column gets a
+## VIEW folder, <dataset>/variables/<variable>/, holding only its own
+## input/phenotype.rds and output/. Everything genotype-only stays in the
+## parent: every other input file and cache/ (Stage 1, GRM, LD decay) resolve
+## to the parent through ds_path(), so Stage 1 is built once and its receipt
+## is shared by every variable. A view is marked by a ".variable" file.
+##
+## ds_path(dataset_dir, "input", "map.rds"), ds_path(dataset_dir, "cache"):
+## the path inside a dataset folder, redirected to the parent for a view.
+## output/ and external_pvalues/ are never redirected (they are per variable).
+VARIABLE_MARKER <- ".variable"
+VARIABLES_DIR <- "variables"
+
+variable_parent <- function(dataset_dir) {
+  if (file.exists(file.path(dataset_dir, VARIABLE_MARKER)))
+    normalizePath(file.path(dataset_dir, "..", ".."), mustWork = TRUE) else NULL
+}
+
+ds_path <- function(dataset_dir, sub, ...) {
+  parent <- variable_parent(dataset_dir)
+  rest <- c(...)
+  if (!is.null(parent) &&
+      (identical(sub, "cache") || (identical(sub, "input") && !identical(rest, "phenotype.rds"))))
+    return(do.call(file.path, as.list(c(parent, sub, rest))))
+  do.call(file.path, as.list(c(dataset_dir, sub, rest)))
+}
+
+## input/phenotypes.rds: a data.frame or numeric matrix, rownames = individual
+## IDs (matching genotypes' rownames), one numeric column per variable, column
+## names = variable names (used as folder names after replacing characters
+## other than letters, digits, ".", "_" and "-"). NULL when absent.
+read_phenotypes <- function(dataset_dir) {
+  f <- file.path(dataset_dir, "input", "phenotypes.rds")
+  if (!file.exists(f)) return(NULL)
+  ph <- readRDS(f)
+  if (is.matrix(ph)) ph <- as.data.frame(ph)
+  if (!is.data.frame(ph)) stop(f, ": must be a data.frame or matrix (individuals x variables).")
+  if (is.null(rownames(ph)) || identical(rownames(ph), as.character(seq_len(nrow(ph)))))
+    stop(f, ": rownames (individual IDs) are required.")
+  if (!ncol(ph) || is.null(colnames(ph)) || anyDuplicated(colnames(ph)) || any(!nzchar(colnames(ph))))
+    stop(f, ": needs at least one column, with unique, non-empty names.")
+  bad <- !vapply(ph, is.numeric, logical(1))
+  if (any(bad)) stop(f, ": non-numeric column(s): ", paste(colnames(ph)[bad], collapse = ", "))
+  safe <- gsub("[^A-Za-z0-9._-]", "_", colnames(ph))
+  if (anyDuplicated(safe)) stop(f, ": column names clash after making them folder-safe.")
+  colnames(ph) <- safe
+  ph
+}
+
+## Create or refresh one view per column of input/phenotypes.rds. A view's
+## phenotype.rds is rewritten only when its values change, and every receipt
+## keys on file content (sha256), so an unchanged variable stays up to date.
+## Views for variables no longer in phenotypes.rds are left alone (not
+## deleted). Returns the view folders, named by variable.
+variable_views <- function(dataset_dir, phenotypes = read_phenotypes(dataset_dir)) {
+  if (is.null(phenotypes)) return(character())
+  ids <- rownames(readRDS(file.path(dataset_dir, "input", "genotypes.rds")))
+  miss <- setdiff(ids, rownames(phenotypes))
+  if (length(miss)) stop(file.path(dataset_dir, "input", "phenotypes.rds"), ": ", length(miss),
+                         " genotyped individual(s) have no row (e.g. ", miss[1], ").")
+  vapply(colnames(phenotypes), function(v) {
+    vd <- file.path(dataset_dir, VARIABLES_DIR, v)
+    dir.create(file.path(vd, "input"), recursive = TRUE, showWarnings = FALSE)
+    writeLines(v, file.path(vd, VARIABLE_MARKER))
+    y <- stats::setNames(phenotypes[ids, v], ids)
+    f <- file.path(vd, "input", "phenotype.rds")
+    if (!file.exists(f) || !identical(readRDS(f), y)) saveRDS(y, f)
+    vd
+  }, character(1))
+}
+
 ## Read + validate the required inputs. Does not touch cache/ or output/.
 ##
 ## @param dataset_dir Path to one dataset folder.
@@ -81,9 +154,8 @@
 ##   (Stage A needs it; stage1 clustering and Stage B do not).
 ## @return list(genotypes, map, phenotype (or NULL), dataset_dir)
 read_dataset <- function(dataset_dir, need_phenotype = FALSE) {
-  in_dir <- file.path(dataset_dir, "input")
-  gt_f  <- file.path(in_dir, "genotypes.rds")
-  map_f <- file.path(in_dir, "map.rds")
+  gt_f  <- ds_path(dataset_dir, "input", "genotypes.rds")
+  map_f <- ds_path(dataset_dir, "input", "map.rds")
   if (!file.exists(gt_f))  stop("missing required input: ", gt_f)
   if (!file.exists(map_f)) stop("missing required input: ", map_f)
 
@@ -105,7 +177,7 @@ read_dataset <- function(dataset_dir, need_phenotype = FALSE) {
          "(this is the alignment every downstream LDscnR call assumes).")
 
   phenotype <- NULL
-  ph_f <- file.path(in_dir, "phenotype.rds")
+  ph_f <- ds_path(dataset_dir, "input", "phenotype.rds")
   if (file.exists(ph_f)) {
     phenotype <- readRDS(ph_f)
     if (is.data.frame(phenotype)) {
@@ -124,7 +196,7 @@ read_dataset <- function(dataset_dir, need_phenotype = FALSE) {
   }
 
   covariate <- NULL
-  cv_f <- file.path(in_dir, "covariate.rds")
+  cv_f <- ds_path(dataset_dir, "input", "covariate.rds")
   if (file.exists(cv_f)) {
     covariate <- readRDS(cv_f)
     if (is.null(names(covariate)))
@@ -194,13 +266,16 @@ perm_within_groups <- function(y, population, group) {
 ## breaks others. See examples/*/input/perm_fun.R for the population-level,
 ## structure-preserving pattern both worked examples actually use.
 resolve_perm_fun <- function(dataset_dir) {
-  pf_file <- file.path(dataset_dir, "input", "perm_fun.R")
+  pf_file <- ds_path(dataset_dir, "input", "perm_fun.R")
   if (!file.exists(pf_file))
     stop("run_stage_A() needs ", pf_file, ", which is absent -- there is no generic default ",
          "permutation scheme (see this function's own header for why). Define ",
          "`perm_fun(b, y)` there for this dataset's own sampling design.")
   env <- new.env(parent = globalenv())
-  env$.dataset_dir <- dataset_dir   # available to the sourced script, e.g. to read its own population.rds
+  ## Available to the sourced script, e.g. to read its own population.rds. For
+  ## a per-variable view (input/phenotypes.rds) this is the parent dataset,
+  ## which holds every input file except the variable's phenotype.
+  env$.dataset_dir <- variable_parent(dataset_dir) %||% dataset_dir
   sys.source(pf_file, envir = env)
   if (!is.function(env$perm_fun))
     stop(pf_file, " must define a function `perm_fun(b, y)`.")
