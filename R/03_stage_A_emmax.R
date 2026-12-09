@@ -43,6 +43,43 @@
   do.call(cbind, cols)
 }
 
+## ---- EMMAX inputs: complete genotypes and a positive semi-definite GRM --------
+## emmax_setup()/emmax_fast() assume both. A marker with any missing genotype
+## gets p = NA, and one negative GRM eigenvalue (possible when the GRM is
+## estimated from genotypes with missing calls) makes the whitening weights
+## 1 / sqrt(vg * lambda + ve) NaN for EVERY marker once REML puts ve near 0,
+## e.g. a site-level climate value that the GRM explains almost completely.
+## Found on the RepAdapt A. halleri set, where every EMMAX p-value was NA.
+
+## Negative eigenvalues set to 0; returned untouched if there are none beyond
+## numerical noise.
+.psd_grm <- function(K, tol = 1e-8) {
+  ev <- eigen(K, symmetric = TRUE)
+  if (min(ev$values) >= -tol * max(ev$values)) return(K)
+  say("    [association scan] GRM: %d negative eigenvalue(s) (min %.3g) set to 0\n",
+      sum(ev$values < 0), min(ev$values))
+  out <- ev$vectors %*% (pmax(ev$values, 0) * t(ev$vectors))
+  dimnames(out) <- dimnames(K)
+  (out + t(out)) / 2
+}
+
+## Missing values replaced by the column (marker or unit) mean; a column with
+## no calls at all becomes constant, so it still tests as NA.
+.impute_mean <- function(X) {
+  na <- which(is.na(X))
+  if (!length(na)) return(X)
+  mu <- colMeans(X, na.rm = TRUE)
+  mu[is.nan(mu)] <- 0
+  X[na] <- mu[(na - 1L) %/% nrow(X) + 1L]
+  X
+}
+
+## A scan in which nothing could be tested is a failure, not "no outliers".
+.check_scan <- function(p, what) {
+  if (all(is.na(p))) stop(what, ": every p-value is NA -- the association scan failed.")
+  p
+}
+
 ## @param dataset_dir Path to one dataset folder (must have input/phenotype.rds).
 ## @param cfg Resolved config; reads statistics, unit_repr, size_floor,
 ##   grm_method, b_unit, b_simes, seed, cores.
@@ -86,7 +123,10 @@ run_stage_A <- function(dataset_dir, cfg = resolve_config(dataset_dir), force = 
   s1 <- build_stage1(dataset_dir, cfg)
   d  <- read_dataset(dataset_dir, need_phenotype = TRUE)
   perm_fun <- resolve_perm_fun(dataset_dir)
-  GRM <- s1$GRM
+  GRM <- .psd_grm(s1$GRM)
+  ## Part of the receipts below only where the inputs are actually altered, so
+  ## receipts of datasets with complete genotypes and a PSD GRM stay valid.
+  emmax_inputs <- c(if (anyNA(s1$genotypes)) "mean_imputed", if (!identical(GRM, s1$GRM)) "psd_grm")
   ## Optional structure covariate (input/covariate.rds). "gls": a fixed effect
   ## in every emmax_setup() below (covar), so observed and permuted phenotypes
   ## are both tested conditional on it; permutations act on the raw phenotype.
@@ -125,8 +165,8 @@ run_stage_A <- function(dataset_dir, cfg = resolve_config(dataset_dir), force = 
     cache <- NULL
     function() {
       if (is.null(cache)) {
-        prep <- emmax_setup(s1$genotypes, GRM, covar = covar)
-        p_obs <- emmax_fast(prep, y_test)
+        prep <- emmax_setup(.impute_mean(s1$genotypes), GRM, covar = covar)
+        p_obs <- .check_scan(emmax_fast(prep, y_test), "EMMAX marker scan")
         names(p_obs) <- colnames(s1$genotypes)
         cache <<- list(prep = prep, p_obs = p_obs)
       }
@@ -140,14 +180,15 @@ run_stage_A <- function(dataset_dir, cfg = resolve_config(dataset_dir), force = 
                    grm_method = cfg$grm_method, b = cfg$b_unit, seed = cfg$seed, permute = permute)
     ## Only with a covariate, so receipts of covariate-free datasets stay valid.
     if (!is.null(d$covariate)) params$covariate_method <- cov_method
+    if (length(emmax_inputs)) params$emmax_inputs <- emmax_inputs
     if (force || stage_stale(out_dir, stage_inputs, params, label = paste0("emmax_unit", engine_suffix))) {
       say("    [emmax_unit%s] ld_unit_matrix(repr = \"%s\", size_floor = %d) + emmax_fast%s\n",
           engine_suffix, cfg$unit_repr, cfg$size_floor,
           if (permute) sprintf(", %d permutations", cfg$b_unit) else " (observed only, no permutations)")
       um <- ld_unit_matrix(s1$genotypes, s1$stage1, s1$map, size_floor = cfg$size_floor,
                            repr = cfg$unit_repr)
-      prep <- emmax_setup(um, GRM, covar = covar)
-      p_obs <- emmax_fast(prep, y_test)
+      prep <- emmax_setup(.impute_mean(um), GRM, covar = covar)
+      p_obs <- .check_scan(emmax_fast(prep, y_test), "EMMAX unit scan")
       p_perm <- if (permute) .emmax_perm_matrix(prep, d$phenotype, perm_fun, cfg$b_unit, cfg$cores,
                                                 covariate = covariate_resid) else NULL
       p_obs_marker <- .marker_scan()$p_obs   ## display-only companion; see file header
@@ -196,13 +237,14 @@ run_stage_A <- function(dataset_dir, cfg = resolve_config(dataset_dir), force = 
     params <- list(grm_method = cfg$grm_method, b = cfg$b_simes, seed = cfg$seed,
                    simes_floor = simes_floor, n_eligible = length(eligible))
     if (!is.null(d$covariate)) params$covariate_method <- cov_method
+    if (length(emmax_inputs)) params$emmax_inputs <- emmax_inputs
     if (force || stage_stale(out_dir, stage_inputs, params, label = "emmax_simes")) {
       say("    [emmax_simes] marker-level emmax_fast (observed, all %s markers); %d permutations restricted to %s markers (%.1f%%) in Stage-1 units clearing simes_floor = %d\n",
           format(ncol(s1$genotypes), big.mark = ","), cfg$b_simes, format(length(eligible), big.mark = ","),
           100 * length(eligible) / ncol(s1$genotypes), simes_floor)
       ms <- .marker_scan()
       p_obs <- ms$p_obs
-      prep_compact <- emmax_setup(s1$genotypes[, eligible, drop = FALSE], GRM, covar = covar)
+      prep_compact <- emmax_setup(.impute_mean(s1$genotypes[, eligible, drop = FALSE]), GRM, covar = covar)
       p_perm_compact <- .emmax_perm_matrix(prep_compact, d$phenotype, perm_fun, cfg$b_simes, cfg$cores,
                                            covariate = covariate_resid)
       rownames(p_perm_compact) <- eligible
