@@ -34,22 +34,47 @@
 ## @param force Rebuild even if the receipt says nothing changed.
 ## @return list(gds_path, LD_decay, stage1, map, genotypes, GRM) -- `gds_path`
 ##   is a closed file path (reopen with SNPRelate::snpgdsOpen() if needed).
+## Memo for build_stage1() (see the comment there). An environment so the
+## value survives between calls; it holds one dataset's result at a time.
+.stage1_memo <- new.env(parent = emptyenv())
+.stage1_memo_key <- function(cache_dir, files, params) {
+  fi <- file.info(files)[, c("size", "mtime")]
+  digest::digest(list(normalizePath(cache_dir, mustWork = FALSE), normalizePath(files, mustWork = FALSE),
+                      fi$size, as.numeric(fi$mtime), params), algo = "sha256")
+}
+clear_stage1_memo <- function() { rm(list = ls(.stage1_memo), envir = .stage1_memo); invisible() }
+
 build_stage1 <- function(dataset_dir, cfg = resolve_config(dataset_dir), force = FALSE) {
   cache_dir <- ds_path(dataset_dir, "cache")
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
   gds_path   <- file.path(cache_dir, "genotypes.gds")
   stage1_rds <- file.path(cache_dir, "stage1.rds")
 
-  d <- read_dataset(dataset_dir, need_phenotype = FALSE)
   inputs <- c(ds_path(dataset_dir, "input", "genotypes.rds"),
               ds_path(dataset_dir, "input", "map.rds"))
   params <- list(cr_rho = cfg$cr_rho, decay_args = cfg$decay_args,
                 grm_method = cfg$grm_method, seed = cfg$seed)
 
+  ## In-session memo of the cached result. Every stage calls build_stage1()
+  ## again rather than taking `s1` as an argument, and reading stage1.rds
+  ## back is slow (a few hundred MB compressed: 14 s for 663k markers, 65 s
+  ## for 1.55M, measured on the RepAdapt test sets), about 15 times per
+  ## phenotype. The memo holds the last result only (bounded memory in a
+  ## batch) and is used only while the cache directory, the inputs, the
+  ## receipt and stage1.rds are all unchanged on disk (path, size and
+  ## modification time) and the parameters match, so it returns exactly what
+  ## the receipt check plus readRDS() would.
+  memo_key <- .stage1_memo_key(cache_dir, c(inputs, receipt_path(cache_dir), stage1_rds), params)
+  if (!force && identical(.stage1_memo$key, memo_key)) return(.stage1_memo$value)
+
+  d <- read_dataset(dataset_dir, need_phenotype = FALSE)
   if (!force && !stage_stale(cache_dir, inputs, params, label = "stage1")) {
     x <- readRDS(stage1_rds)
-    return(list(gds_path = gds_path, LD_decay = x$LD_decay, stage1 = x$stage1,
-                map = x$map, genotypes = d$genotypes, GRM = x$GRM))
+    out <- list(gds_path = gds_path, LD_decay = x$LD_decay, stage1 = x$stage1,
+                map = x$map, genotypes = d$genotypes, GRM = x$GRM)
+    .stage1_memo$key <- memo_key
+    .stage1_memo$value <- out
+    return(out)
   }
 
   say("    [stage1] %d individuals x %s markers, rho = %.2f\n",
@@ -150,6 +175,9 @@ build_stage1 <- function(dataset_dir, cfg = resolve_config(dataset_dir), force =
 
   saveRDS(list(stage1 = stage1, LD_decay = LD_decay, map = map, GRM = GRM), stage1_rds)
   write_receipt(cache_dir, inputs = inputs, params = params, outputs = stage1_rds)
-  list(gds_path = gds_path, LD_decay = LD_decay, stage1 = stage1, map = map,
-      genotypes = d$genotypes, GRM = GRM)
+  out <- list(gds_path = gds_path, LD_decay = LD_decay, stage1 = stage1, map = map,
+              genotypes = d$genotypes, GRM = GRM)
+  .stage1_memo$key <- .stage1_memo_key(cache_dir, c(inputs, receipt_path(cache_dir), stage1_rds), params)
+  .stage1_memo$value <- out
+  out
 }

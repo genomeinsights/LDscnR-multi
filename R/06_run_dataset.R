@@ -41,6 +41,12 @@
 ##   labels for the reported regions from comparison floors at half and twice
 ##   `cfg$size_floor`. FALSE skips it. The reported floor is the same either way.
 ## @param floor_profile_factors Passed to run_floor_profile() as `factors`.
+## @param screen TRUE is the screening mode for large batches: it sets
+##   floor_profile = FALSE and plot = FALSE, so each phenotype runs only the
+##   structure-alignment check, the association scan and unit testing at the
+##   reported floor (about 3 of the 5.3 minutes per variable measured on a
+##   663k-marker RepAdapt set). Rerunning later without it adds the floor
+##   profile and figures; everything already computed is reused.
 ## @param plot Write output/figures/manhattan.{png,pdf} (q-value) and
 ##   output/figures/manhattan_ld_w.{png,pdf} (same panels/layout/colouring,
 ##   ld_w_095 on the y-axis instead) via ldm_manhattan().
@@ -52,8 +58,9 @@
 run_dataset <- function(dataset_dir, engines = NULL, cfg = resolve_config(dataset_dir),
                         annotation = NULL, chrom_lengths = NULL,
                         floor_profile = TRUE, floor_profile_factors = c(0.5, 2),
-                        plot = TRUE, force = FALSE) {
+                        plot = TRUE, screen = FALSE, force = FALSE) {
   say("=== %s ===\n", basename(dataset_dir))
+  if (isTRUE(screen)) { floor_profile <- FALSE; plot <- FALSE }
   ## check_ldscnr()'s own default (stop_on_fail = TRUE unless LDSCNR_LAX is
   ## set) is deliberately NOT overridden here: a batch of hundreds of
   ## datasets should stop on the FIRST call against a mismatched/dirty
